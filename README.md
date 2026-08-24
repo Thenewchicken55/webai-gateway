@@ -26,7 +26,7 @@ HOST=127.0.0.1 PORT=8787 HEADLESS=false PROFILE_DIR=./playwright-profile BROWSER
 
 ## Getting started
 
-For a complete setup and troubleshooting guide, see [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md).
+For a complete setup and troubleshooting guide, see [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md). For OpenCode configuration, see [`docs/OPENCODE.md`](docs/OPENCODE.md).
 
 1. Install Bun 1.3+ (Node.js 22 compatibility is still required by the project).
 2. Install dependencies with `bun install`.

@@ -7,15 +7,33 @@ import { SerialQueue } from '../queue.js';
 import { config } from '../config.js';
 import type { CompletionChunk, OpenAIError } from './types.js';
 
+const contentPartSchema = z.object({ type: z.string().optional(), text: z.string().optional() }).passthrough();
 const requestSchema = z.object({
   model: z.string().trim().min(1).default('copilot'),
-  messages: z.array(z.object({ role: z.enum(['system', 'user', 'assistant']), content: z.string().min(1) })).min(1).max(config.maxMessages),
+  messages: z.array(z.object({
+    role: z.enum(['system', 'user', 'assistant', 'tool', 'developer']),
+    content: z.union([z.string().min(1), z.array(contentPartSchema).min(1)]),
+  })).min(1).max(config.maxMessages),
   stream: z.boolean().default(false),
   temperature: z.number().finite().min(0).max(2).optional(),
   max_tokens: z.number().int().positive().max(100_000).optional(),
 }).superRefine((value, ctx) => value.messages.forEach((message, index) => {
-  if (message.content.length > config.maxMessageChars) ctx.addIssue({ code: 'custom', path: ['messages', index, 'content'], message: `message exceeds ${config.maxMessageChars} characters` });
+  const content = normalizeContent(message.content);
+  if (!content.trim()) ctx.addIssue({ code: 'custom', path: ['messages', index, 'content'], message: 'message content cannot be empty' });
+  if (content.length > config.maxMessageChars) ctx.addIssue({ code: 'custom', path: ['messages', index, 'content'], message: `message exceeds ${config.maxMessageChars} characters` });
 }));
+
+type ParsedRequest = z.infer<typeof requestSchema>;
+type ParsedMessage = ParsedRequest['messages'][number];
+
+function normalizeContent(content: string | { type?: string; text?: string; [key: string]: unknown }[]): string {
+  if (typeof content === 'string') return content;
+  return content.map((part) => part.text ?? (part.type === 'text' ? '' : `[${part.type ?? 'content'}]`)).join('\n');
+}
+
+function normalizeMessages(messages: ParsedMessage[]) {
+  return messages.map(({ role, content }) => ({ role, content: normalizeContent(content) }));
+}
 
 const errorResponse = (message: string, type: string, status: 400 | 401 | 413 | 500 | 504, code?: string) =>
   new Response(JSON.stringify({ error: { message, type, ...(code ? { code } : {}) } } satisfies OpenAIError), { status, headers: { 'content-type': 'application/json' } });
@@ -34,6 +52,7 @@ export function createApp() {
     if (!apiAuth(c.req.raw)) return c.body(JSON.stringify({ error: { message: 'Invalid or missing API key', type: 'authentication_error' } }), 401, { 'content-type': 'application/json' });
     await next();
   });
+  app.get('/', (c) => c.json({ name: 'copilot-gui-api', status: 'ok', endpoints: ['/health', '/v1/models', '/v1/chat/completions'] }));
   app.get('/health', (c) => c.json({ status: 'ok', browser: 'persistent-playwright', authentication: config.apiKey ? 'required' : 'disabled' }));
   app.get('/v1/models', (c) => c.json({ object: 'list', data: Object.values(providers).map((provider) => ({ id: provider.id, object: 'model', owned_by: 'local' })) }));
 
@@ -43,7 +62,8 @@ export function createApp() {
     const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.body(JSON.stringify({ error: { message: parsed.error.message, type: 'invalid_request_error' } }), 400, { 'content-type': 'application/json' });
 
-    const { model, messages, stream } = parsed.data;
+    const { model, stream } = parsed.data;
+    const messages = normalizeMessages(parsed.data.messages);
     let provider;
     try { provider = resolveProvider(model); } catch (error) { return errorResponse(error instanceof Error ? error.message : 'Unsupported provider', 'invalid_request_error', 400); }
     const id = `chatcmpl-${randomUUID()}`;

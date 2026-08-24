@@ -32,6 +32,18 @@ test('rejects unsupported models before browser access', async () => {
   assert.match((await response.json() as { error: { message: string } }).error.message, /Unsupported provider/);
 });
 
+test('accepts tool messages and array text content before browser access', async () => {
+  const response = await createApp().request('/v1/chat/completions', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'not-real', messages: [
+      { role: 'tool', content: [{ type: 'text', text: 'tool output' }] },
+      { role: 'developer', content: 'instructions' },
+    ] }),
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json() as { error: { message: string } }).error.message, /Unsupported provider/);
+});
+
 test('rejects overlong messages', async () => {
   const response = await createApp().request('/v1/chat/completions', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'copilot', messages: [{ role: 'user', content: 'x'.repeat(32_001) }] }),

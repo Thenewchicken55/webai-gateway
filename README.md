@@ -35,7 +35,7 @@ For a complete setup and troubleshooting guide, see [`docs/GETTING_STARTED.md`](
 5. Start the local server with `bun start`.
 6. Verify it with `curl http://localhost:8787/health`.
 
-The server listens on `localhost` through the Hono Node adapter by default. Keep the browser session available while requests run. Use `HEADLESS=true` only after confirming every provider works interactively. If Playwright cannot install its managed browser on your operating system, set `BROWSER_EXECUTABLE_PATH` to an installed Chrome/Chromium executable.
+The server listens on `localhost` through the Hono Node adapter by default. Keep the browser session available while requests run. Use `HEADLESS=true` only after confirming every provider works interactively. If Playwright cannot install its managed browser on your operating system, the launcher checks common macOS Chrome/Chromium/Edge locations. For a custom install, set `BROWSER_EXECUTABLE_PATH` to an installed Chrome/Chromium executable. If OpenCode sends `tool` or `developer` messages, they are accepted and flattened for the web UI.
 
 ## Supported providers
 
@@ -44,6 +44,7 @@ Use any of these values in the request `model` field: `copilot`, `chatgpt`/`gpt`
 ## API
 
 ```bash
+curl http://localhost:8787/
 curl http://localhost:8787/health
 curl http://localhost:8787/v1/models
 curl http://localhost:8787/v1/chat/completions \

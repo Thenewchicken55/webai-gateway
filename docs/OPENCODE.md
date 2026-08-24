@@ -72,11 +72,11 @@ devin
 
 ## Troubleshooting
 
-- **404 at `/`:** use `/health` or `/v1/models`; the API root is not the model endpoint.
+- **Root URL:** `/` now returns service information; use `/health` for a health check and `/v1/models` for model discovery.
 - **Connection refused:** confirm `bun start` is still running and that OpenCode uses port `8787`.
 - **401:** match OpenCode's API key with the server's `API_KEY`.
 - **Timeout/empty response:** run `bun run login` in headed mode and confirm that the selected provider is logged in and its UI is usable.
 - **Browser launch failure:** set `BROWSER_EXECUTABLE_PATH` to a compatible Chrome/Chromium binary.
-- **OpenCode rejects the provider:** check its current custom-provider schema; some versions require a provider ID, model object, or environment variable rather than the generic JSON shown above.
+- **OpenCode rejects the provider:** check its current custom-provider schema; some versions require a provider ID, model object, or environment variable rather than the generic JSON shown above. The server accepts `tool` and `developer` messages and flattens array-based text content.
 
 This integration uses unofficial web UI automation. It is not equivalent to an official provider API and may break when provider websites change.

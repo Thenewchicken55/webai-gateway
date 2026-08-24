@@ -15,11 +15,13 @@ bun install
 bun run install-browser
 ```
 
-If the managed browser cannot be installed on your macOS version, point Playwright at an existing Chrome/Chromium executable:
+If the managed browser cannot be installed on your macOS version, point Playwright at an existing Chrome/Chromium executable. The launcher automatically detects standard macOS Chrome, Chrome Canary, Chromium, and Edge paths; use the environment variable for a custom install:
 
 ```bash
 BROWSER_EXECUTABLE_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" bun run login
 ```
+
+If you see `Executable doesn't exist at ...ms-playwright...`, Playwright's managed browser is missing. Either run `bun run install-browser` or use the executable-path override above. `bun run login` must be run in headed mode so you can authenticate manually.
 
 ## 3. Authenticate providers
 
@@ -60,7 +62,7 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
   -d '{"model":"gemini","stream":true,"messages":[{"role":"user","content":"List three colors."}]}'
 ```
 
-Supported model aliases include `copilot`, `chatgpt`, `gpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, and `devin`.
+Supported model aliases include `copilot`, `chatgpt`, `gpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, and `devin`. OpenCode may send `tool` and `developer` messages or array-based text content; this server normalizes those into the browser prompt format.
 
 ## Configuration
 

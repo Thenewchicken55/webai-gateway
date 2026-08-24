@@ -1,0 +1,12 @@
+node_modules/
+.bun/
+package-lock.json
+
+.freebuff/
+
+.env
+.env.*
+!.env.example
+playwright-profile/
+.DS_Store
+*.log

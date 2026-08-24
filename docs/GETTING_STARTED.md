@@ -18,20 +18,20 @@ bun run install-browser
 If the managed browser cannot be installed on your macOS version, point Playwright at an existing Chrome/Chromium executable. The launcher automatically detects standard macOS Chrome, Chrome Canary, Chromium, and Edge paths; use the environment variable for a custom install:
 
 ```bash
-BROWSER_EXECUTABLE_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" bun run login
+BROWSER_EXECUTABLE_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" bun run login copilot
 ```
 
-If you see `Executable doesn't exist at ...ms-playwright...`, Playwright's managed browser is missing. Either run `bun run install-browser` or use the executable-path override above. `bun run login` must be run in headed mode so you can authenticate manually.
+If you see `Executable doesn't exist at ...ms-playwright...`, Playwright's managed browser is missing. Either run `bun run install-browser` or use the executable-path override above. `bun run login copilot` must be run in headed mode so you can authenticate manually.
 
 ## 3. Authenticate providers
 
 Run the interactive login flow:
 
 ```bash
-bun run login
+bun run login copilot
 ```
 
-A visible browser visits each provider. Sign in manually, complete MFA or anti-bot challenges, and press Enter to continue. Credentials are not stored by this application; browser cookies are stored in the ignored `playwright-profile/` directory.
+A visible browser opens the selected provider. Start with `bun run login copilot`; sign in manually, complete MFA or anti-bot challenges, and press Enter in the terminal. Credentials are not stored by this application; browser cookies are stored in the ignored `playwright-profile/` directory. You can authenticate another provider later with `bun run login claude`, for example.
 
 ## 4. Start the API
 
@@ -97,7 +97,7 @@ The automated tests do not log into real services. Run live smoke tests manually
 ## Troubleshooting
 
 - **Browser installation fails:** set `BROWSER_EXECUTABLE_PATH` to a compatible installed Chrome/Chromium binary.
-- **Login/challenge error:** run `bun run login` with `HEADLESS=false` and complete the challenge manually.
+- **Login/challenge error:** run `bun run login copilot` with `HEADLESS=false` and complete the challenge manually.
 - **Empty response or timeout:** the provider UI likely changed, the account lacks access, or the response is still generating; inspect the visible browser and update that provider's selectors.
 - **401 response:** set `API_KEY` on the server and send the matching Bearer token or `x-api-key` header.
 - **Port already in use:** start with another port, e.g. `PORT=8788 bun start`.

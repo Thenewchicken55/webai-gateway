@@ -12,11 +12,11 @@ A local, unofficial OpenAI-compatible API that drives multiple AI web interfaces
 ```bash
 bun install
 bun run install-browser
-bun run login
+bun run login copilot
 bun start
 ```
 
-`login` opens a visible Chromium window and visits each configured provider in turn. Sign in to the services you plan to use, complete any challenges, and press Enter to move to the next provider. The session is stored in `playwright-profile/` and is git-ignored. The browser uses one persistent profile, so separate accounts are not isolated.
+`login` opens one visible browser window for the selected provider. Start with `bun run login copilot`, sign in to Copilot there, complete any challenge, and press Enter in the terminal. The session is stored in `playwright-profile/` and is git-ignored. Other providers are optional; pass a different provider alias only when you want to authenticate it.
 
 Configuration:
 
@@ -31,7 +31,7 @@ For a complete setup and troubleshooting guide, see [`docs/GETTING_STARTED.md`](
 1. Install Bun 1.3+ (Node.js 22 compatibility is still required by the project).
 2. Install dependencies with `bun install`.
 3. Install the Playwright browser with `bun run install-browser`.
-4. Run `bun run login`, sign in to each web provider you want to use, and press Enter in the terminal.
+4. Run `bun run login copilot`, sign in to each web provider you want to use, and press Enter in the terminal.
 5. Start the local server with `bun start`.
 6. Verify it with `curl http://localhost:8787/health`.
 

@@ -39,7 +39,7 @@ The server listens on `localhost` through the Hono Node adapter by default. Keep
 
 ## Supported providers
 
-Use any of these values in the request `model` field: `copilot`, `chatgpt`/`gpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, or `devin`. Provider web UIs may require separate sign-in, paid access, regional availability, or updated selectors.
+Use any of these values in the request `model` field: `copilot`, `m365`/`ms365`/`copilot-enterprise` (Microsoft 365 Copilot Chat at m365.cloud.microsoft), `chatgpt`/`gpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, or `devin`. Provider web UIs may require separate sign-in, paid access (M365 Copilot Chat requires a work/school Microsoft account with enterprise Copilot licensing for full features), regional availability, or updated selectors.
 
 ## API
 
@@ -84,7 +84,7 @@ Unit tests cover provider alias resolution and queue behavior. Browser smoke tes
 
 ## Caveats
 
-This is UI automation, not an official API for any provider. Supported aliases currently include Microsoft Copilot, ChatGPT/GPT, Claude, Gemini, Google AI Studio, DeepSeek, Grok, Perplexity, and Devin. Use it personally and reasonably; automated access may be affected by provider terms, rate limits, login challenges, or UI changes. These adapters use best-effort selectors and do not guarantee compatibility, account access, or streaming from the upstream site. Requests are serialized because one browser tab cannot reliably process parallel prompts. Never expose this local server to an untrusted network without adding authentication and request limits.
+This is UI automation, not an official API for any provider. Supported aliases currently include Microsoft Copilot, Microsoft 365 Copilot Chat, ChatGPT/GPT, Claude, Gemini, Google AI Studio, DeepSeek, Grok, Perplexity, and Devin. Use it personally and reasonably; automated access may be affected by provider terms, rate limits, login challenges, or UI changes. These adapters use best-effort selectors and do not guarantee compatibility, account access, or streaming from the upstream site. Requests are serialized because one browser tab cannot reliably process parallel prompts. Never expose this local server to an untrusted network without adding authentication and request limits.
 
 ## License
 

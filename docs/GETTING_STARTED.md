@@ -33,6 +33,14 @@ bun run login copilot
 
 A visible browser opens the selected provider. Start with `bun run login copilot`; sign in manually, complete MFA or anti-bot challenges, and press Enter in the terminal. Credentials are not stored by this application; browser cookies are stored in the ignored `playwright-profile/` directory. You can authenticate another provider later with `bun run login claude`, for example.
 
+To use Microsoft 365 Copilot Chat (enterprise) instead of the consumer Copilot, log in with your work or school Microsoft account:
+
+```bash
+bun run login m365
+```
+
+Then use `"model": "m365"` (aliases: `ms365`, `microsoft-365`, `copilot-enterprise`, `copilot-chat`) in requests. Full features require enterprise Copilot licensing on that account; free-tier M365 accounts see a limited chat.
+
 ## 4. Start the API
 
 ```bash
@@ -62,7 +70,7 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
   -d '{"model":"gemini","stream":true,"messages":[{"role":"user","content":"List three colors."}]}'
 ```
 
-Supported model aliases include `copilot`, `chatgpt`, `gpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, and `devin`. OpenCode may send `tool` and `developer` messages or array-based text content; this server normalizes those into the browser prompt format.
+Supported model aliases include `copilot`, `m365`, `chatgpt`, `gpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, and `devin`. OpenCode may send `tool` and `developer` messages or array-based text content; this server normalizes those into the browser prompt format.
 
 ## Configuration
 

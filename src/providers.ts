@@ -10,7 +10,7 @@ export type ProviderConfig = {
 };
 
 export const providers: Record<ProviderId, ProviderConfig> = {
-  copilot: { id: 'copilot', label: 'Microsoft Copilot', url: 'https://copilot.microsoft.com/', composer: 'textarea, [contenteditable="true"]', send: 'button[aria-label*="Send" i], button:has-text("Send")', response: '[data-content], .prose, main' },
+  copilot: { id: 'copilot', label: 'Microsoft Copilot', url: 'https://copilot.microsoft.com/', composer: 'textarea, [contenteditable="true"]', send: 'button[data-testid="submit-button"], button[aria-label*="Submit" i]', response: '[data-testid="ai-message"] .group\\/ai-message-item' },
   m365: { id: 'm365', label: 'Microsoft 365 Copilot Chat', url: 'https://m365.cloud.microsoft/chat/', composer: 'div[contenteditable="true"][role="textbox"], div[contenteditable="true"], textarea', send: 'button[aria-label*="Send" i], button[data-testid*="send" i], button:has-text("Send")', response: '[data-testid*="response"], [class*="allow-text-selection"], .prose, main' },
   chatgpt: { id: 'chatgpt', label: 'ChatGPT', url: 'https://chatgpt.com/', composer: '#prompt-textarea, textarea, [contenteditable="true"]', send: 'button[data-testid="send-button"], button[aria-label*="Send" i]', response: '[data-message-author-role="assistant"], main' },
   claude: { id: 'claude', label: 'Claude', url: 'https://claude.ai/new', composer: 'textarea, [contenteditable="true"]', send: 'button[aria-label*="Send" i], button:has-text("Send")', response: '[data-is-streaming], .font-claude-message, main' },

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/server/routes.js';
+import { config } from '../src/config.js';
 
 test('reports health', async () => {
   const response = await createApp().request('/health');
@@ -46,7 +47,7 @@ test('accepts tool messages and array text content before browser access', async
 
 test('rejects overlong messages', async () => {
   const response = await createApp().request('/v1/chat/completions', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'copilot', messages: [{ role: 'user', content: 'x'.repeat(32_001) }] }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'copilot', messages: [{ role: 'user', content: 'x'.repeat(config.maxMessageChars + 1) }] }),
   });
   assert.equal(response.status, 400);
 });

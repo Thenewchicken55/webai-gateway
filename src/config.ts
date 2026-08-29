@@ -16,7 +16,7 @@ export const config = {
   executablePath: process.env.BROWSER_EXECUTABLE_PATH,
   apiKey: process.env.API_KEY?.trim() || undefined,
   requestTimeoutMs: positiveInt(process.env.REQUEST_TIMEOUT_MS, 120_000),
-  maxBodyBytes: positiveInt(process.env.MAX_BODY_BYTES, 256_000),
-  maxMessages: positiveInt(process.env.MAX_MESSAGES, 64),
-  maxMessageChars: positiveInt(process.env.MAX_MESSAGE_CHARS, 32_000),
+  maxBodyBytes: positiveInt(process.env.MAX_BODY_BYTES, 2_000_000),
+  maxMessages: positiveInt(process.env.MAX_MESSAGES, 128),
+  maxMessageChars: positiveInt(process.env.MAX_MESSAGE_CHARS, 200_000),
 };

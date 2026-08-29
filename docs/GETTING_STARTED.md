@@ -81,11 +81,14 @@ HEADLESS=false
 PROFILE_DIR=./playwright-profile
 BROWSER_EXECUTABLE_PATH=/path/to/chromium
 REQUEST_TIMEOUT_MS=120000
-MAX_BODY_BYTES=256000
-MAX_MESSAGES=64
-MAX_MESSAGE_CHARS=32000
+MAX_BODY_BYTES=2000000
+MAX_MESSAGES=128
+MAX_MESSAGE_CHARS=200000
+COMPOSER_MAX_CHARS=8000
 API_KEY=change-me
 ```
+
+`COMPOSER_MAX_CHARS` caps what actually gets typed into the web UI's composer, independent of `MAX_MESSAGE_CHARS`. Agentic clients like OpenCode attach a system prompt and tool schemas to every request; a consumer chat composer reliably fails or hangs if asked to accept tens of thousands of characters in one paste, so only the most recent content (up to this limit) is sent to the page, oldest content is dropped first.
 
 When `API_KEY` is set, send either `Authorization: Bearer change-me` or `x-api-key: change-me`. Keep the server bound to localhost unless you add network-level controls.
 

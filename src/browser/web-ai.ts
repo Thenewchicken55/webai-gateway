@@ -7,8 +7,19 @@ export type CompletionOptions = { signal?: AbortSignal };
 
 type Message = { role: string; content: string };
 
-export const flattenMessages = (messages: Message[]) =>
-  messages.map((message) => `${message.role.toUpperCase()}:\n${message.content}`).join('\n\n');
+/**
+ * Web chat UIs are not built to receive an entire agentic payload (system
+ * prompt, tool schemas, tool results) in one paste; large pastes reliably
+ * fail or hang against a real, React-controlled composer. Keeping only the
+ * most recent content bounds what actually gets typed, regardless of how
+ * much the API-level request was allowed to contain.
+ */
+export const flattenMessages = (messages: Message[], maxChars = config.composerMaxChars): string => {
+  const full = messages.map((message) => `${message.role.toUpperCase()}:\n${message.content}`).join('\n\n');
+  if (full.length <= maxChars) return full;
+  const truncated = full.slice(-maxChars);
+  return `[earlier context truncated]\n\n${truncated.slice(truncated.indexOf('\n\n') + 2)}`;
+};
 
 const abortError = () => new DOMException('The request was cancelled', 'AbortError');
 
@@ -64,7 +75,11 @@ export async function completeWithProvider(provider: ProviderConfig, messages: M
   const before = await responseLocator.allTextContents();
   const composer = page.locator(provider.composer).first();
   await composer.waitFor({ state: 'visible', timeout: config.requestTimeoutMs });
-  await composer.fill(flattenMessages(messages));
+  try {
+    await composer.fill(flattenMessages(messages), { timeout: config.requestTimeoutMs });
+  } catch {
+    throw new Error(`${provider.label} did not accept the prompt; its composer may have rejected the input or its UI may have changed`);
+  }
   throwIfAborted(options.signal);
   await page.locator(provider.send).first().click();
 

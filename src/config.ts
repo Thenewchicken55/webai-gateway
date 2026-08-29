@@ -19,4 +19,5 @@ export const config = {
   maxBodyBytes: positiveInt(process.env.MAX_BODY_BYTES, 2_000_000),
   maxMessages: positiveInt(process.env.MAX_MESSAGES, 128),
   maxMessageChars: positiveInt(process.env.MAX_MESSAGE_CHARS, 200_000),
+  composerMaxChars: positiveInt(process.env.COMPOSER_MAX_CHARS, 8_000),
 };

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Wrapper: ./webai serve | login <site> | check [site] | doctor <site> | keygen
+cd "$(dirname "$(readlink -f "$0")")"
+exec .venv/bin/python -m webai_gateway "$@"

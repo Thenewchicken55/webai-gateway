@@ -1,0 +1,17 @@
+# Copy to config/config.yaml to customize. The API key does NOT go here.
+server: {host: 127.0.0.1, port: 8787}
+browser:
+  headless: true
+  # executable: /usr/bin/google-chrome   # default: system google-chrome, else Playwright Chromium
+  # profiles_dir: profiles
+max_prompt_chars: 100000
+sites:
+  chatgpt:
+    min_delay_s: 5
+    # settle_s: 2.5
+    # selectors:               # override any selector group for this site (replaces the default list)
+    #   input: ["#prompt-textarea"]
+  gemini: {min_delay_s: 5}
+  claude: {min_delay_s: 5}
+  grok: {min_delay_s: 5}
+  deepseek: {min_delay_s: 5}

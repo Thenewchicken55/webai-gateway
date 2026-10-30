@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 from webai_gateway.config import Settings, load_settings, resolve_api_key
 from webai_gateway.errors import BadRequest
@@ -36,7 +38,9 @@ def test_api_key_env_then_file(tmp_path, monkeypatch):
     monkeypatch.delenv("WEBAI_API_KEY", raising=False)
     assert resolve_api_key(s, create=False) is None
     k = resolve_api_key(s)
-    assert k.startswith("webai-") and (tmp_path / "k").stat().st_mode & 0o777 == 0o600
+    assert k.startswith("webai-")
+    if sys.platform != "win32":  # POSIX permission bits are not enforced on Windows
+        assert (tmp_path / "k").stat().st_mode & 0o777 == 0o600
     assert resolve_api_key(s) == k
     monkeypatch.setenv("WEBAI_API_KEY", "envkey")
     assert resolve_api_key(s) == "envkey"

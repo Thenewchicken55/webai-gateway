@@ -13,6 +13,8 @@ def _content_to_text(content) -> str:
         return ""
     if isinstance(content, str):
         return content
+    if not isinstance(content, list):
+        raise BadRequest("message `content` must be a string or an array of parts")
     parts = []
     for p in content:
         if isinstance(p, str):
@@ -29,12 +31,14 @@ def _content_to_text(content) -> str:
 
 
 def flatten_messages(messages: list[dict]) -> str:
-    if not messages:
+    if not messages or not isinstance(messages, list):
         raise BadRequest("`messages` must be a non-empty array")
     system: list[str] = []
     turns: list[tuple[str, str]] = []
     for m in messages:
-        role = (m.get("role") or "user").lower()
+        if not isinstance(m, dict):
+            raise BadRequest("each item of `messages` must be an object")
+        role = str(m.get("role") or "user").lower()
         text = _content_to_text(m.get("content")).strip()
         if m.get("tool_calls"):
             text = (text + "\n[assistant requested tool calls; tools are not supported]").strip()

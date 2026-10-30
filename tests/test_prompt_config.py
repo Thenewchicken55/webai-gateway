@@ -26,6 +26,12 @@ def test_only_system_and_empty():
         flatten_messages([])
 
 
+@pytest.mark.parametrize("bad", ["hi", {"role": "user"}, ["x"], [{"role": "user", "content": 5}]])
+def test_malformed_messages_are_bad_request(bad):
+    with pytest.raises(BadRequest):
+        flatten_messages(bad)
+
+
 def test_trailing_assistant_gets_continue():
     p = flatten_messages([{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}])
     assert "Please continue." in p

@@ -115,6 +115,9 @@ async def test_bad_model_and_body():
         assert r.status_code == 404 and r.json()["error"]["code"] == "model_not_found"
         r = await c.post("/v1/chat/completions", headers=H, json={"model": "webai/chatgpt", "messages": []})
         assert r.status_code == 400
+        for bad in ("hi", [5], [{"role": "user", "content": 5}]):
+            r = await c.post("/v1/chat/completions", headers=H, json={"model": "webai/chatgpt", "messages": bad})
+            assert r.status_code == 400, bad
     await m.__aexit__(None, None, None)
 
 

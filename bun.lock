@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "copilot-gui-api",
+      "name": "webai-gateway",
       "dependencies": {
         "@hono/node-server": "^1.13.7",
         "hono": "^4.6.12",

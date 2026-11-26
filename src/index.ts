@@ -1,21 +1,60 @@
 import { serve } from '@hono/node-server';
-import { config } from './config.js';
-import { login } from './browser/context.js';
+import { closeAll, login } from './browser/browser.js';
+import { captureProvider, checkProvider, selectorReport } from './browser/web-ai.js';
+import { config, enabledProviderIds, writeApiKeyFile } from './config.js';
+import { providerIds, providers, resolveProvider } from './providers.js';
 import { createApp } from './server/routes.js';
 
-const command = process.argv[2] ?? 'serve';
-if (command === 'login') {
-  try {
-    await login(process.argv[3] ?? 'copilot');
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : error);
-    process.exitCode = 1;
-  }
-} else if (command === 'serve') {
-  serve({ fetch: createApp().fetch, hostname: config.host, port: config.port }, (info) => {
-    console.log(`Copilot GUI API listening on http://${info.address}:${info.port}`);
-  });
-} else {
-  console.error(`Unknown command: ${command}`);
+const [command = 'serve', ...args] = process.argv.slice(2);
+const fail = (message: string) => {
+  console.error(message);
   process.exitCode = 1;
+};
+
+if (command === 'serve') {
+  serve({ fetch: createApp().fetch, hostname: config.host, port: config.port }, (info) => {
+    console.log(`webai-gateway listening on http://${info.address}:${info.port} (models: ${enabledProviderIds().join(', ')})`);
+  });
+} else if (command === 'login') {
+  try {
+    await login(args[0] ?? 'copilot');
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
+} else if (command === 'check') {
+  let ids;
+  try {
+    ids = args.length ? args.map((arg) => resolveProvider(arg).id) : enabledProviderIds();
+  } catch (error) {
+    ids = undefined;
+    fail(error instanceof Error ? error.message : String(error));
+  }
+  if (ids) {
+    let healthy = true;
+    for (const id of ids) {
+      const result = await checkProvider(providers[id]);
+      console.log(JSON.stringify(result));
+      if (result.status !== 'ok') healthy = false;
+    }
+    await closeAll();
+    if (!healthy) process.exitCode = 1;
+  }
+} else if (command === 'doctor') {
+  try {
+    const provider = resolveProvider(args[0] ?? 'copilot');
+    console.log(JSON.stringify(await checkProvider(provider), null, 2));
+    console.log(JSON.stringify(await selectorReport(provider), null, 2));
+    console.log('artifacts:', await captureProvider(provider, 'doctor'));
+    await closeAll();
+  } catch (error) {
+    await closeAll();
+    fail(error instanceof Error ? error.message : String(error));
+  }
+} else if (command === 'models') {
+  for (const id of providerIds) console.log(id);
+} else if (command === 'keygen') {
+  const file = writeApiKeyFile();
+  console.log(`API key written to ${file} (not printed). Start with: API_KEY=$(cat ${file}) bun start`);
+} else {
+  fail(`Unknown command: ${command}. Use serve, login <provider>, check [provider...], doctor <provider>, models or keygen.`);
 }

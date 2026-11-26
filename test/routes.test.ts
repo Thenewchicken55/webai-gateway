@@ -9,12 +9,19 @@ test('reports health', async () => {
   assert.deepEqual(await response.json(), { status: 'ok', browser: 'persistent-playwright', authentication: 'disabled' });
 });
 
-test('lists configured models', async () => {
+test('answers the healthz alias', async () => {
+  const response = await createApp().request('/healthz');
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+});
+
+test('lists enabled models', async () => {
   const response = await createApp().request('/v1/models');
   const body = await response.json() as { data: { id: string }[] };
   assert.equal(response.status, 200);
   assert.ok(body.data.some(({ id }) => id === 'claude'));
   assert.ok(body.data.some(({ id }) => id === 'google-ai-studio'));
+  assert.ok(body.data.some(({ id }) => id === 'm365'));
 });
 
 test('rejects malformed completion requests', async () => {
@@ -28,6 +35,15 @@ test('rejects malformed completion requests', async () => {
 test('rejects unsupported models before browser access', async () => {
   const response = await createApp().request('/v1/chat/completions', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'not-real', messages: [{ role: 'user', content: 'hello' }] }),
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json() as { error: { message: string } }).error.message, /Unsupported provider/);
+});
+
+test('accepts webai/ prefixed models before browser access', async () => {
+  const response = await createApp().request('/v1/chat/completions', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'webai/not-real', messages: [{ role: 'user', content: 'hello' }] }),
   });
   assert.equal(response.status, 400);
   assert.match((await response.json() as { error: { message: string } }).error.message, /Unsupported provider/);

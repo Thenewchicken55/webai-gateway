@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+playwright
+pyyaml
+# tests / scripts
+pytest
+pytest-asyncio
+pytest-timeout
+asgi-lifespan
+httpx
+openai

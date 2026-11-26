@@ -1,66 +1,70 @@
-# copilot-gui-api
+# webai-gateway
 
-A local, unofficial OpenAI-compatible API that drives multiple AI web interfaces with Playwright. It uses your accounts, your machine, and a persistent browser profile.
+A local, unofficial OpenAI-compatible gateway that drives multiple AI web interfaces with Playwright, using your own accounts and one persistent browser profile per provider.
+
+This is the merged successor to this project's TypeScript `copilot-gui-api` and the Python [`webai-gateway`](deprecated/README.md): the Python gateway's typed errors, per-site queues, selector overrides, challenge detection, debug endpoints and streaming behavior now live here. The Python tree is frozen and deprecated.
 
 ## Requirements
 
-- Node.js 22+
-- Accounts for whichever supported web services you want to use
+- Bun 1.3+ (Node.js 22+ is still required by the project)
+- Accounts for whichever providers you want to use
+- Chrome, Chromium, Brave or Edge (Playwright's bundled Chromium is used as a fallback)
 
 ## Setup
 
 ```bash
 bun install
-bun run install-browser
 bun run login copilot
 bun start
 ```
 
-`login` opens one visible browser window for the selected provider. Start with `bun run login copilot`, sign in to Copilot there, complete any challenge, and press Enter in the terminal. The session is stored in `playwright-profile/` and is git-ignored. Other providers are optional; pass a different provider alias only when you want to authenticate it.
+`login` opens a **plain, non-automated Chrome window** on `playwright-profile/<provider>/` so Microsoft, Google and Cloudflare sign-in flows behave normally. Sign in with your own account, complete any challenge yourself, then close the window. The session is reused by Playwright and is git-ignored.
 
-Configuration:
+Each provider has its own profile, so accounts are isolated and can run at the same time. Upgrading from the old shared profile layout means logging in once per provider you use.
+
+Check the session without sending a prompt:
 
 ```bash
-HOST=127.0.0.1 PORT=8787 HEADLESS=false PROFILE_DIR=./playwright-profile BROWSER_EXECUTABLE_PATH=/path/to/chromium bun start
+bun run check copilot
+# {"site":"copilot","status":"ok"}
 ```
-
-## Getting started
-
-For a complete setup and troubleshooting guide, see [`docs/GETTING_STARTED.md`](docs/GETTING_STARTED.md). For OpenCode configuration, see [`docs/OPENCODE.md`](docs/OPENCODE.md).
-
-1. Install Bun 1.3+ (Node.js 22 compatibility is still required by the project).
-2. Install dependencies with `bun install`.
-3. Install the Playwright browser with `bun run install-browser`.
-4. Run `bun run login copilot`, sign in to each web provider you want to use, and press Enter in the terminal.
-5. Start the local server with `bun start`.
-6. Verify it with `curl http://localhost:8787/health`.
-
-The server listens on `localhost` through the Hono Node adapter by default. Keep the browser session available while requests run. Use `HEADLESS=true` only after confirming every provider works interactively. If Playwright cannot install its managed browser on your operating system, the launcher checks common macOS Chrome/Chromium/Edge locations. For a custom install, set `BROWSER_EXECUTABLE_PATH` to an installed Chrome/Chromium executable. If OpenCode sends `tool` or `developer` messages, they are accepted and flattened for the web UI.
 
 ## Supported providers
 
-Use any of these values in the request `model` field: `copilot`, `m365`/`ms365`/`copilot-enterprise` (Microsoft 365 Copilot Chat at m365.cloud.microsoft), `chatgpt`/`gpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, or `devin`. Provider web UIs may require separate sign-in, paid access (M365 Copilot Chat requires a work/school Microsoft account with enterprise Copilot licensing for full features), regional availability, or updated selectors.
+| Model id | Aliases | Site |
+|---|---|---|
+| `copilot` | `microsoft-copilot`, `bing` | copilot.microsoft.com |
+| `m365` | `ms365`, `microsoft-365`, `copilot-enterprise`, `copilot-chat`, `enterprise` | m365.cloud.microsoft (work/school account) |
+| `chatgpt` | `gpt`, `openai` | chatgpt.com |
+| `claude` | `anthropic` | claude.ai |
+| `gemini` | `google` | gemini.google.com |
+| `google-ai-studio` | `ai-studio` | aistudio.google.com |
+| `deepseek` | | chat.deepseek.com |
+| `grok` | `xai` | grok.com |
+| `perplexity` | `pplx` | perplexity.ai |
+| `devin` | | app.devin.ai |
+
+`webai/<id>` is accepted too, so existing webai-gateway clients keep working. Provider UIs may require separate sign-in, paid access, regional availability, or updated selectors.
 
 ## API
 
 ```bash
-curl http://localhost:8787/
 curl http://localhost:8787/health
 curl http://localhost:8787/v1/models
 curl http://localhost:8787/v1/chat/completions \
   -H 'content-type: application/json' \
   -d '{"model":"copilot","messages":[{"role":"user","content":"Explain recursion briefly."}]}'
+```
 
-curl http://localhost:8787/v1/chat/completions \
+Streaming uses OpenAI SSE framing and is emitted **incrementally** as the page grows:
+
+```bash
+curl -N http://localhost:8787/v1/chat/completions \
   -H 'content-type: application/json' \
   -d '{"model":"copilot","stream":true,"messages":[{"role":"user","content":"Give me three names for a cat."}]}'
 ```
 
-It works with OpenAI-compatible clients by setting the base URL to `http://localhost:8787/v1`, using a provider model such as `copilot`, `chatgpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, or `devin`, and omitting an API key or supplying any placeholder accepted by the client. Aider and similar tools can be configured the same way.
-
-## OpenAI-compatible client configuration
-
-Point an OpenAI SDK or compatible tool at `http://localhost:8787/v1` and use one of the provider model names above. For example, the OpenAI JavaScript SDK can use an arbitrary local API key:
+Point any OpenAI-compatible client at `http://localhost:8787/v1`, use a provider id as the model, and omit an API key (or send a placeholder) unless `API_KEY` is set. Works with the OpenAI SDK, aider and OpenCode:
 
 ```ts
 import OpenAI from 'openai';
@@ -73,6 +77,101 @@ const result = await client.chat.completions.create({
 console.log(result.choices[0].message.content);
 ```
 
+## Behavior
+
+- Requests to the **same provider** are queued FIFO and run one at a time; a per-site minimum delay (default 5 s) separates them.
+- Requests to **different providers** can run in parallel because each has its own browser.
+- Each request opens a fresh chat, with the whole `messages` array flattened into one prompt. Aider's system instructions are preserved when long conversations are trimmed to `COMPOSER_MAX_CHARS`.
+- Replies are the DOM converted to light markdown (code fences, lists, bold, links), not just visible text.
+- `usage` is a chars/4 estimate; web UIs report none.
+- Ignored: `temperature`, `max_tokens`, `tools`, images.
+
+## Errors
+
+Errors are OpenAI-shaped and typed, so a login wall is not mistaken for a stale selector:
+
+```json
+{"error":{"message":"...","type":"webai_needs_login","code":"needs_login","site":"claude"}}
+```
+
+| HTTP | code | meaning |
+|---|---|---|
+| 400 | `invalid_request` | bad body, unknown model |
+| 401 | `invalid_api_key` | wrong/missing bearer when `API_KEY` is set |
+| 429 | `queue_full` | too many requests queued for that site |
+| 429 | `rate_limited` | the site itself shows a limit message; not retried |
+| 503 | `needs_login` | login wall or login redirect; run `bun run login <site>` |
+| 503 | `needs_human` | captcha/Cloudflare/block page; solve it yourself |
+| 503 | `site_disabled` | provider disabled in `gateway.config.json` |
+| 502 | `adapter_error` | selectors drifted or the page is in an unexpected state |
+| 504 | `response_timeout` | no first token in time, or the response exceeded its limit |
+
+Captchas are never solved, limits are never retried, and nothing tries to evade a challenge.
+
+## Configuration
+
+Environment (defaults shown):
+
+```bash
+HOST=127.0.0.1
+PORT=8787
+HEADLESS=false
+PROFILE_DIR=./playwright-profile     # one subdirectory per provider
+BROWSER_EXECUTABLE_PATH=/path/to/chrome
+API_KEY=change-me                    # auth stays off when unset
+API_KEY_FILE=./config/api_key        # optional key file, mode 600
+REQUEST_TIMEOUT_MS=300000
+MAX_BODY_BYTES=2000000
+MAX_MESSAGES=128
+MAX_MESSAGE_CHARS=200000
+COMPOSER_MAX_CHARS=8000
+DEBUG_DIR=./debug
+CONFIG_FILE=./gateway.config.json
+```
+
+`API_KEY=$(cat config/api_key) bun start` uses a generated key; `bun run keygen` writes one (mode 600) to `API_KEY_FILE` or `./config/api_key` without printing it.
+
+Per-site settings and selector overrides go in `gateway.config.json` (git-ignored; see [`gateway.config.example.json`](gateway.config.example.json)):
+
+```json
+{
+  "sites": {
+    "claude": { "headless": false, "minDelayMs": 5000, "settleMs": 2500 },
+    "devin": { "enabled": false },
+    "gemini": { "selectors": { "input": ["rich-textarea div.ql-editor[contenteditable=\"true\"]"] } }
+  }
+}
+```
+
+Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`.
+
+## CLI
+
+```bash
+bun start                     # serve on 127.0.0.1:8787
+bun run login copilot         # plain Chrome window on that provider's profile
+bun run check [provider...]   # login/status probe, exit 1 if any provider is not ok
+bun run doctor claude         # status + per-selector match report + screenshot/DOM artifacts
+bun run models                # list model ids
+bun run keygen                # write an API key file (mode 600)
+```
+
+## Debugging when a site changes
+
+Every failure saves `debug/<time>-<site>-<reason>/{screenshot.png,dom.html,meta.json}`; the path is appended to the error message. `meta.json` includes a per-selector count/visible report.
+
+With the server running (auth required when `API_KEY` is set):
+
+```bash
+curl http://127.0.0.1:8787/debug/sites
+curl -X POST http://127.0.0.1:8787/debug/claude/check
+curl http://127.0.0.1:8787/debug/claude/selectors
+curl -X POST http://127.0.0.1:8787/debug/claude/capture
+curl -X POST http://127.0.0.1:8787/debug/claude/release   # free the profile before `login`
+```
+
+Debug output can contain your conversations and account details; it stays local and is git-ignored.
+
 ## Development
 
 ```bash
@@ -80,11 +179,15 @@ bun run typecheck
 bun test
 ```
 
-Unit tests cover provider alias resolution and queue behavior. Browser smoke tests require real accounts and are intentionally not automated.
+Tests cover provider resolution and selector groups, prompt trimming, the per-site queue (serialization, minimum delay, queue-full, failure recovery), route validation and the error taxonomy. Browser behavior needs real accounts and is not automated.
+
+## Deprecated code
+
+[`deprecated/webai-gateway/`](deprecated/webai-gateway/) is a snapshot of the original Python/FastAPI implementation (upstream `Thenewchicken55/webai-gateway` at `828b1d7`). It is kept for reference only: no dependencies are installed, nothing imports it, and it is no longer maintained. See [`deprecated/README.md`](deprecated/README.md) for the feature mapping.
 
 ## Caveats
 
-This is UI automation, not an official API for any provider. Supported aliases currently include Microsoft Copilot, Microsoft 365 Copilot Chat, ChatGPT/GPT, Claude, Gemini, Google AI Studio, DeepSeek, Grok, Perplexity, and Devin. Use it personally and reasonably; automated access may be affected by provider terms, rate limits, login challenges, or UI changes. These adapters use best-effort selectors and do not guarantee compatibility, account access, or streaming from the upstream site. Requests are serialized because one browser tab cannot reliably process parallel prompts. Never expose this local server to an untrusted network without adding authentication and request limits.
+This is UI automation, not an official API for any provider. Use it personally and reasonably; automated access may be affected by provider terms, rate limits, login challenges, or UI changes. Selectors are best-effort and can drift. Requests are serialized per provider because one tab cannot reliably process parallel prompts. Never expose this server to an untrusted network without authentication and request limits.
 
 ## License
 

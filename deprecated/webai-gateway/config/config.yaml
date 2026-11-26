@@ -1,0 +1,9 @@
+# Local config (no secrets here). See config.example.yaml for all options.
+server: {host: 127.0.0.1, port: 8787}
+browser: {headless: true}
+sites:
+  # Observed on this box: Cloudflare shows a challenge to HEADLESS Chromium on chatgpt.com
+  # and claude.ai (but not to the headed browser), so those two run headed on $DISPLAY.
+  # We do not try to get around the challenge; this just uses a normal visible browser.
+  chatgpt: {headless: false}
+  claude: {headless: false}

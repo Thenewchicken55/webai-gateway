@@ -1,0 +1,20 @@
+{
+  "sites": {
+    "claude": {
+      "minDelayMs": 5000,
+      "headless": false,
+      "settleMs": 2500
+    },
+    "chatgpt": {
+      "headless": false
+    },
+    "devin": {
+      "enabled": false
+    },
+    "gemini": {
+      "selectors": {
+        "input": ["rich-textarea div.ql-editor[contenteditable=\"true\"]"]
+      }
+    }
+  }
+}

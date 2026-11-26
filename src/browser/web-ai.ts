@@ -1,182 +1,334 @@
-import type { Locator, Page } from 'playwright';
-import { getContext } from './context.js';
-import type { ProviderConfig } from '../providers.js';
-import { config } from '../config.js';
+import type { Page } from 'playwright';
+import { config, providerConfig } from '../config.js';
+import { AdapterError, Cancelled, GatewayError, NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout, abortError } from '../errors.js';
+import { flattenMessages, type ChatMessage } from '../prompt.js';
+import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '../providers.js';
+import { captureArtifacts } from './debug.js';
+import { getPage, releaseBrowser } from './browser.js';
+import { extractMarkdownLast } from './markdown.js';
 
-export type CompletionOptions = { signal?: AbortSignal };
+export type CompletionOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void };
 
-type Message = { role: string; content: string };
+const CHALLENGE_TITLE_RE = /just a moment|attention required|verify you are human|are you a robot|access denied|captcha|request could not be satisfied|403 forbidden|blocked/i;
+const LIMIT_RE = /too many requests|rate limit|usage limit|reached (your|the|our)[\w ]{0,30}limit|limit (reached|exceeded)|try again (later|in)/i;
 
-/**
- * Web chat UIs are not built to receive an entire agentic payload (system
- * prompt, tool schemas, tool results) in one paste; large pastes reliably
- * fail or hang against a real, React-controlled composer. Keeping only the
- * most recent content bounds what actually gets typed, regardless of how
- * much the API-level request was allowed to contain.
- *
- * System messages are truncated separately from the tail of the
- * conversation: clients like aider put their critical formatting
- * instructions in the system message (the earliest one), so trimming
- * everything uniformly from the front reliably destroys exactly the
- * instructions needed to parse the reply, while keeping raw file content
- * that's useless without them.
- */
-export const flattenMessages = (messages: Message[], maxChars = config.composerMaxChars): string => {
-  const systemText = messages.filter((message) => message.role === 'system').map((message) => message.content).join('\n\n');
-  const restFlat = messages.filter((message) => message.role !== 'system')
-    .map((message) => `${message.role.toUpperCase()}:\n${message.content}`).join('\n\n');
-  const full = systemText ? `SYSTEM:\n${systemText}\n\n${restFlat}` : restFlat;
-  if (full.length <= maxChars) return full;
-
-  const systemBudget = Math.min(systemText.length, Math.floor(maxChars * 0.6));
-  const truncatedSystem = systemText.length > systemBudget
-    ? `${systemText.slice(0, systemBudget)}\n[...system prompt truncated...]`
-    : systemText;
-  const remainingBudget = Math.max(0, maxChars - truncatedSystem.length - 40);
-  const truncatedRest = restFlat.length > remainingBudget
-    ? `[earlier context truncated]\n\n${restFlat.slice(-remainingBudget)}`
-    : restFlat;
-  return truncatedSystem ? `SYSTEM:\n${truncatedSystem}\n\n${truncatedRest}` : truncatedRest;
-};
+type SelectorProbe = { selector: string; count?: number; visible?: number; error?: string };
+type ProbeReport = Record<string, SelectorProbe[]>;
 
 /**
- * Chat UIs render markdown to HTML; reading .innerText/.textContent loses
- * the code-fence and emphasis markers that clients like aider need to parse
- * a reply as an edit. This walks the live DOM in the page (not a string
- * parse) and reconstructs markdown from semantic tags, so a fenced code
- * block, bold text, or a list survives the round trip.
- *
- * Built via `new Function(...)` from a plain-JS source string rather than a
- * TS closure: Bun/tsx's transpiler rewrites nested named functions to call a
- * `__name(fn, "name")` helper for name preservation, and Playwright
- * serializes page functions via .toString() to ship them into the browser -
- * that helper call comes along in the text but the helper itself doesn't
- * exist in the page, producing "ReferenceError: __name is not defined".
- * `new Function` parses the body at runtime, never through Bun's static
- * transform, so its .toString() is clean; it's still a real Function object,
- * so Playwright calls it with the elements array the normal way (unlike
- * passing the string itself to evaluateAll, which evaluates it as a bare
- * expression instead of invoking it with the matched elements).
+ * Same `new Function` trick the markdown extractor uses: Bun rewrites named
+ * functions with a `__name(...)` helper that does not exist in the page.
  */
-const extractMarkdownFn = new Function('elements', `return elements.map((root) => {
-  function findLanguage(pre) {
-    for (let ancestor = pre.parentElement, hops = 0; ancestor && hops < 5; ancestor = ancestor.parentElement, hops++) {
-      const label = Array.from(ancestor.querySelectorAll('.capitalize')).find((el) => !pre.contains(el));
-      if (label && label.textContent && label.textContent.trim()) return label.textContent.trim().toLowerCase();
-    }
+const probeFn = new Function('groups', `var out = {};
+Object.keys(groups).forEach(function (key) {
+  out[key] = groups[key].map(function (selector) {
+    var elements;
+    try { elements = Array.prototype.slice.call(document.querySelectorAll(selector)); }
+    catch (error) { return { selector: selector, error: String(error) }; }
+    var visible = elements.filter(function (element) {
+      var rect = element.getBoundingClientRect();
+      var style = getComputedStyle(element);
+      return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+    });
+    return { selector: selector, count: elements.length, visible: visible.length };
+  });
+});
+return out;`) as (groups: Record<string, string[]>) => ProbeReport;
+
+const bodyTailFn = new Function('return document.body ? document.body.innerText.slice(-4000) : "";') as () => string;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const selectorsFor = (provider: ProviderConfig): ProviderSelectors => providerConfig(provider.id).selectors;
+const joinSelectors = (selectors: string[]) => selectors.join(', ');
+
+const hostOf = (url: string): string => {
+  try {
+    return new URL(url).hostname;
+  } catch {
     return '';
   }
-  function children(element) {
-    return Array.from(element.childNodes).map(convert).join('');
+};
+
+const urlDetail = (url: string): string => {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.hostname}${parsed.pathname}`;
+  } catch {
+    return url;
   }
-  function convert(node) {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
-    if (node.nodeType !== Node.ELEMENT_NODE) return '';
-    const element = node;
-    switch (element.tagName.toLowerCase()) {
-      case 'pre': {
-        const code = element.querySelector('code') || element;
-        return '\\n\`\`\`' + findLanguage(element) + '\\n' + (code.textContent || '').replace(/\\n+$/, '') + '\\n\`\`\`\\n';
-      }
-      case 'code':
-        return element.closest('pre') ? children(element) : '\`' + children(element) + '\`';
-      case 'strong': case 'b':
-        return '**' + children(element) + '**';
-      case 'em': case 'i':
-        return '*' + children(element) + '*';
-      case 'li':
-        return '- ' + children(element) + '\\n';
-      case 'br':
-        return '\\n';
-      case 'button': case 'svg':
-        return '';
-      case 'span':
-        return element.classList && element.classList.contains('capitalize') ? '' : children(element);
-      case 'p': case 'div': case 'ul': case 'ol':
-        return children(element) + '\\n\\n';
-      case 'a': {
-        const href = element.getAttribute('href');
-        return href ? '[' + children(element) + '](' + href + ')' : children(element);
-      }
-      default:
-        return children(element);
-    }
-  }
-  return convert(root).replace(/\\n{3,}/g, '\\n\\n').trim();
-});`) as (elements: Element[]) => string[];
+};
 
-async function extractMarkdownAll(locator: Locator): Promise<string[]> {
-  return locator.evaluateAll(extractMarkdownFn);
-}
+const needsLogin = (provider: ProviderConfig, why: string) =>
+  new NeedsLogin(`${provider.label}: not logged in (${why}). Run \`bun run login ${provider.id}\`, sign in with your own account, then close the window.`, provider.id);
 
-const abortError = () => new DOMException('The request was cancelled', 'AbortError');
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw abortError();
-}
-
-/**
- * Polls until the captured text has stopped changing long enough to be a
- * finished answer. Returning at the first change would truncate streaming
- * responses to their first tokens.
- */
-export async function waitForStableResponse(
-  readLatest: () => Promise<string>,
-  options: { baseline: string; signal?: AbortSignal; timeoutMs?: number; stabilityMs?: number; pollIntervalMs?: number },
-): Promise<string | null> {
-  const timeoutMs = options.timeoutMs ?? config.requestTimeoutMs;
-  const stabilityMs = options.stabilityMs ?? 1_500;
-  const pollIntervalMs = options.pollIntervalMs ?? 250;
-  const baseline = options.baseline.trim();
-  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-  const deadline = Date.now() + timeoutMs;
-  let current = baseline;
-  let lastChangeAt = Date.now();
-  while (Date.now() < deadline) {
-    throwIfAborted(options.signal);
-    const latest = (await readLatest()).trim();
-    if (latest && latest !== current) {
-      current = latest;
-      lastChangeAt = Date.now();
-    }
-    if (current !== baseline && Date.now() - lastChangeAt >= stabilityMs) return current;
-    await sleep(pollIntervalMs);
+/** URL patterns we know are login redirects. */
+function loginRedirect(provider: ProviderConfig, url: string): string | null {
+  for (const pattern of provider.loginUrlPatterns) {
+    if (new RegExp(pattern, 'i').test(url)) return `redirected to ${urlDetail(url)}`;
   }
   return null;
 }
 
-export async function completeWithProvider(provider: ProviderConfig, messages: Message[], options: CompletionOptions = {}): Promise<string> {
-  throwIfAborted(options.signal);
-  const context = await getContext();
-  const page = context.pages()[0] ?? await context.newPage();
-  await page.goto(provider.url, { waitUntil: 'domcontentloaded', timeout: config.requestTimeoutMs });
-  throwIfAborted(options.signal);
+/** A page on an unrelated host is a login redirect (account.google.com, login.microsoftonline.com, ...). */
+function foreignHost(provider: ProviderConfig, url: string): string | null {
+  const host = hostOf(url);
+  if (!host || !provider.hostSuffixes.length) return null;
+  const known = provider.hostSuffixes.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+  return known ? null : `redirected to ${urlDetail(url)}`;
+}
 
-  const title = (await page.title()).toLowerCase();
-  const bodyText = (await page.locator('body').innerText().catch(() => '')).toLowerCase();
-  if (/sign in|log in|verify you are human|captcha|cloudflare/.test(`${title} ${bodyText}`) && !(await page.locator(provider.composer).count())) {
-    throw new Error(`${provider.label} requires an interactive login or challenge; run the login command first`);
+async function probe(page: Page, provider: ProviderConfig, ...groups: ProviderSelectorGroup[]): Promise<ProbeReport> {
+  const selectors = selectorsFor(provider);
+  const payload: Record<string, string[]> = {};
+  for (const group of groups) payload[group] = selectors[group];
+  return page.evaluate(probeFn, payload);
+}
+
+const anyVisible = (report: ProbeReport, group: string) => (report[group] ?? []).some((entry) => (entry.visible ?? 0) > 0);
+
+async function checkHuman(page: Page, provider: ProviderConfig): Promise<void> {
+  const title = await page.title().catch(() => '');
+  if (CHALLENGE_TITLE_RE.test(title)) {
+    throw new NeedsHuman(
+      `${provider.label} is showing a bot-check/challenge page (title: ${JSON.stringify(title)}). Solve it yourself with \`bun run login ${provider.id}\`.`,
+      provider.id,
+    );
   }
+  const report = await probe(page, provider, 'humanChallenge').catch(() => undefined);
+  if (report && anyVisible(report, 'humanChallenge')) {
+    throw new NeedsHuman(
+      `${provider.label} is showing a captcha/challenge. Solve it yourself with \`bun run login ${provider.id}\`.`,
+      provider.id,
+    );
+  }
+}
 
-  const responseLocator = page.locator(provider.response);
-  const before = await extractMarkdownAll(responseLocator);
-  const composer = page.locator(provider.composer).first();
-  await composer.waitFor({ state: 'visible', timeout: config.requestTimeoutMs });
+async function openChat(page: Page, provider: ProviderConfig): Promise<void> {
+  const url = provider.newChatUrl ?? provider.url;
+  const timeout = Math.max(providerConfig(provider.id).readyTimeoutMs, 15_000);
   try {
-    await composer.fill(flattenMessages(messages), { timeout: config.requestTimeoutMs });
-  } catch {
-    throw new Error(`${provider.label} did not accept the prompt; its composer may have rejected the input or its UI may have changed`);
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.split('\n')[0] : String(error);
+    throw new AdapterError(`${provider.label}: could not load ${url} (${detail})`, provider.id);
   }
-  throwIfAborted(options.signal);
-  await page.locator(provider.send).first().click();
+}
 
-  const answer = await waitForStableResponse(
-    () => extractMarkdownAll(responseLocator).then((candidates) => candidates.at(-1) ?? ''),
-    { baseline: before.at(-1) ?? '', signal: options.signal },
-  );
-  if (answer === null) {
-    throw new Error(`${provider.label} timed out waiting for a response; its UI may have changed`);
+/** Wait until the page is logged in and shows a composer, or fail with a typed error. */
+async function ensureReady(page: Page, provider: ProviderConfig): Promise<void> {
+  const settings = providerConfig(provider.id);
+  const startedAt = Date.now();
+  const deadline = startedAt + settings.readyTimeoutMs;
+  let inputSeenAt: number | undefined;
+  while (true) {
+    await checkHuman(page, provider);
+    const redirected = loginRedirect(provider, page.url());
+    if (redirected) throw needsLogin(provider, redirected);
+
+    const report = await probe(page, provider, 'loggedOut', 'loggedIn', 'input');
+    if (anyVisible(report, 'input')) {
+      // A usable composer wins over a stray header sign-in link.
+      inputSeenAt ??= Date.now();
+      const confirmed = !selectorsFor(provider).loggedIn.length || anyVisible(report, 'loggedIn');
+      if (confirmed || Date.now() - inputSeenAt > 4_000) return;
+    } else if (anyVisible(report, 'loggedOut')) {
+      throw needsLogin(provider, 'login wall visible');
+    } else {
+      const foreign = foreignHost(provider, page.url());
+      if (foreign && Date.now() - startedAt > 3_000) throw needsLogin(provider, foreign);
+    }
+
+    if (Date.now() > deadline) {
+      throw new AdapterError(
+        `${provider.label}: page did not reach a usable state within ${settings.readyTimeoutMs}ms (url=${page.url()}); its selectors may need updating`,
+        provider.id,
+      );
+    }
+    await sleep(400);
   }
-  return answer;
+}
+
+const assistantSelector = (provider: ProviderConfig) => joinSelectors(selectorsFor(provider).assistant);
+
+async function countReplies(page: Page, provider: ProviderConfig): Promise<number> {
+  const selector = assistantSelector(provider);
+  return selector ? page.locator(selector).count() : 0;
+}
+
+async function replyText(page: Page, provider: ProviderConfig): Promise<string> {
+  const selector = assistantSelector(provider);
+  if (!selector) return '';
+  return extractMarkdownLast(page.locator(selector)).catch(() => '');
+}
+
+async function sendPrompt(page: Page, provider: ProviderConfig, prompt: string): Promise<void> {
+  const settings = providerConfig(provider.id);
+  const input = page.locator(joinSelectors(selectorsFor(provider).input)).first();
+  await input.waitFor({ state: 'visible', timeout: settings.readyTimeoutMs });
+  try {
+    await input.fill(prompt, { timeout: config.requestTimeoutMs });
+  } catch {
+    throw new AdapterError(`${provider.label}: the composer rejected the prompt; its UI may have changed`, provider.id);
+  }
+  await sleep(300);
+
+  const sendSelector = joinSelectors(selectorsFor(provider).send);
+  if (sendSelector) {
+    const button = page.locator(sendSelector).first();
+    try {
+      if (await button.isVisible() && await button.isEnabled()) {
+        await button.click();
+        return;
+      }
+    } catch {
+      /* no usable send button; Enter is the fallback */
+    }
+  }
+  await input.press('Enter');
+}
+
+async function isGenerating(page: Page, provider: ProviderConfig): Promise<boolean> {
+  if (!selectorsFor(provider).stop.length) return false;
+  const report = await probe(page, provider, 'stop').catch(() => undefined);
+  return report ? anyVisible(report, 'stop') : false;
+}
+
+async function stopGeneration(page: Page, provider: ProviderConfig): Promise<void> {
+  const selector = joinSelectors(selectorsFor(provider).stop);
+  if (!selector) return;
+  await page.locator(selector).first().click({ timeout: 2_000 }).catch(() => undefined);
+}
+
+async function limitMessage(page: Page, provider: ProviderConfig): Promise<string | null> {
+  const bannerSelector = joinSelectors(selectorsFor(provider).errorBanner);
+  if (bannerSelector) {
+    const banner = page.locator(bannerSelector).first();
+    if (await banner.isVisible().catch(() => false)) {
+      const text = await banner.innerText({ timeout: 2_000 }).catch(() => '');
+      return text.slice(0, 200) || 'error banner visible';
+    }
+  }
+  const body = await page.evaluate(bodyTailFn).catch(() => '');
+  const match = LIMIT_RE.exec(body ?? '');
+  return match ? match[0] : null;
+}
+
+/**
+ * Watches the last assistant message grow and yields deltas as they appear.
+ * Completion is the stop button disappearing (or no stop selector) plus text
+ * unchanged for `settleMs`, which is what webai-gateway used.
+ */
+async function streamReply(page: Page, provider: ProviderConfig, repliesBefore: number, options: CompletionOptions): Promise<string> {
+  const settings = providerConfig(provider.id);
+  const startedAt = Date.now();
+  let lastChangeAt = startedAt;
+  let lastCheckAt = 0;
+  let lastText = '';
+  let emitted = '';
+
+  while (true) {
+    if (options.signal?.aborted) {
+      await stopGeneration(page, provider);
+      throw abortError();
+    }
+
+    const now = Date.now();
+    if (now - lastCheckAt > 2_000) {
+      lastCheckAt = now;
+      await checkHuman(page, provider);
+      const redirected = loginRedirect(provider, page.url());
+      if (redirected) throw needsLogin(provider, redirected);
+    }
+
+    const text = (await countReplies(page, provider)) > repliesBefore ? await replyText(page, provider) : '';
+    if (text && text !== lastText) {
+      lastText = text;
+      lastChangeAt = Date.now();
+      if (text.startsWith(emitted) && text.length > emitted.length) {
+        options.onDelta?.(text.slice(emitted.length));
+        emitted = text;
+      }
+    }
+
+    const generating = await isGenerating(page, provider);
+    if (lastText && !generating && Date.now() - lastChangeAt >= settings.settleMs) break;
+
+    if (!lastText && Date.now() - startedAt > settings.firstTokenTimeoutMs) {
+      const limit = await limitMessage(page, provider);
+      if (limit) {
+        throw new RateLimited(`${provider.label} appears to show a limit message (${JSON.stringify(limit)}). Not retrying; wait and try later.`, provider.id);
+      }
+      throw new ResponseTimeout(`${provider.label}: no reply started within ${settings.firstTokenTimeoutMs}ms`, provider.id);
+    }
+    if (Date.now() - startedAt > settings.maxResponseMs) {
+      await stopGeneration(page, provider);
+      throw new ResponseTimeout(`${provider.label}: response exceeded ${settings.maxResponseMs}ms`, provider.id);
+    }
+    await sleep(settings.pollMs);
+  }
+
+  // Text can be rewritten at the very end (markdown re-render); emit the tail.
+  if (lastText.startsWith(emitted) && lastText.length > emitted.length) {
+    options.onDelta?.(lastText.slice(emitted.length));
+  }
+  return lastText;
+}
+
+export async function completeWithProvider(provider: ProviderConfig, messages: ChatMessage[], options: CompletionOptions = {}): Promise<string> {
+  try {
+    if (options.signal?.aborted) throw abortError();
+    const page = await getPage(provider.id);
+    await openChat(page, provider);
+    await ensureReady(page, provider);
+    const repliesBefore = await countReplies(page, provider);
+    await sendPrompt(page, provider, flattenMessages(messages));
+    return await streamReply(page, provider, repliesBefore, options);
+  } catch (error) {
+    if (error instanceof Cancelled) throw error;
+    if (error instanceof GatewayError) {
+      const artifacts = await captureArtifacts(provider.id, error.code);
+      if (artifacts) error.message = `${error.message} [debug artifacts: ${artifacts}]`;
+      throw error;
+    }
+    const artifacts = await captureArtifacts(provider.id, 'unexpected');
+    await releaseBrowser(provider.id);
+    const detail = error instanceof Error ? `${error.name}: ${error.message.slice(0, 200)}` : String(error);
+    throw new AdapterError(
+      `${provider.label}: unexpected failure (${detail})${artifacts ? ` [debug artifacts: ${artifacts}]` : ''}`,
+      provider.id,
+    );
+  }
+}
+
+export type ProviderCheck = { site: string; status: string; message?: string; debug?: string | null };
+
+/** Status probe used by `bun run check`, `doctor` and the debug endpoints. */
+export async function checkProvider(provider: ProviderConfig): Promise<ProviderCheck> {
+  try {
+    const page = await getPage(provider.id);
+    await openChat(page, provider);
+    await ensureReady(page, provider);
+    return { site: provider.id, status: 'ok' };
+  } catch (error) {
+    const code = error instanceof GatewayError ? error.code : 'error';
+    const debug = await captureArtifacts(provider.id, code);
+    return {
+      site: provider.id,
+      status: code,
+      message: error instanceof Error ? error.message : String(error),
+      debug,
+    };
+  }
+}
+
+export async function selectorReport(provider: ProviderConfig): Promise<Record<string, unknown>> {
+  const page = await getPage(provider.id);
+  const groups = Object.keys(selectorsFor(provider)) as ProviderSelectorGroup[];
+  const report = await probe(page, provider, ...groups);
+  return { ...report, _page: { url: page.url(), title: await page.title().catch(() => '') } };
+}
+
+export async function captureProvider(provider: ProviderConfig, reason: string): Promise<string | null> {
+  const report = await selectorReport(provider).catch(() => undefined);
+  return captureArtifacts(provider.id, reason, report);
 }

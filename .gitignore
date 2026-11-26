@@ -8,5 +8,9 @@ package-lock.json
 .env.*
 !.env.example
 playwright-profile/
+debug/
+config/api_key
+gateway.config.json
 .DS_Store
 *.log
+.aider*

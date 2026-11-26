@@ -18,5 +18,5 @@ export type CompletionChunk = {
 };
 
 export type OpenAIError = {
-  error: { message: string; type: string; code?: string };
+  error: { message: string; type: string; code?: string; site?: string };
 };

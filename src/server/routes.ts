@@ -1,10 +1,14 @@
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
+import type { Context, Next } from 'hono';
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
-import { completeForProvider } from '../browser/copilot.js';
-import { providers, resolveProvider } from '../providers.js';
-import { SerialQueue } from '../queue.js';
-import { config } from '../config.js';
+import { config, providerConfig } from '../config.js';
+import { BadRequest, GatewayError, SiteDisabled } from '../errors.js';
+import { estimateTokens, type ChatMessage } from '../prompt.js';
+import { providers, resolveProvider, type ProviderId } from '../providers.js';
+import { ProviderRunner } from '../runner.js';
+import { captureProvider, checkProvider, selectorReport } from '../browser/web-ai.js';
+import { isBrowserOpen, releaseBrowser } from '../browser/browser.js';
 import type { CompletionChunk, OpenAIError } from './types.js';
 
 const contentPartSchema = z.object({ type: z.string().optional(), text: z.string().optional() }).passthrough();
@@ -28,66 +32,280 @@ type ParsedMessage = ParsedRequest['messages'][number];
 
 function normalizeContent(content: string | { type?: string; text?: string; [key: string]: unknown }[]): string {
   if (typeof content === 'string') return content;
-  return content.map((part) => part.text ?? (part.type === 'text' ? '' : `[${part.type ?? 'content'}]`)).join('\n');
+  return content.map((part) => {
+    if (typeof part.text === 'string') return part.text;
+    const type = part.type ?? 'content';
+    if (type === 'image_url' || type === 'input_image' || type === 'image') return '[image omitted: not supported]';
+    return type === 'text' || type === 'input_text' ? '' : `[${type}]`;
+  }).filter(Boolean).join('\n');
 }
 
-function normalizeMessages(messages: ParsedMessage[]) {
-  return messages.map(({ role, content }) => ({ role, content: normalizeContent(content) }));
+const normalizeMessages = (messages: ParsedMessage[]): ChatMessage[] =>
+  messages.map(({ role, content }) => ({ role, content: normalizeContent(content) }));
+
+const jsonResponse = (payload: unknown, status: number) =>
+  new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } });
+
+function errorResponse(error: unknown, aborted = false) {
+  if (aborted) {
+    return jsonResponse({ error: { message: 'The provider request timed out or was cancelled', type: 'timeout_error', code: 'provider_timeout' } }, 504);
+  }
+  if (error instanceof GatewayError) {
+    return jsonResponse({
+      error: {
+        message: error.message,
+        type: error.type,
+        code: error.code,
+        ...(error.site ? { site: error.site } : {}),
+      } satisfies OpenAIError['error'],
+    }, error.status);
+  }
+  return jsonResponse({ error: { message: error instanceof Error ? error.message : 'Request failed', type: 'server_error' } }, 500);
 }
 
-const errorResponse = (message: string, type: string, status: 400 | 401 | 413 | 500 | 504, code?: string) =>
-  new Response(JSON.stringify({ error: { message, type, ...(code ? { code } : {}) } } satisfies OpenAIError), { status, headers: { 'content-type': 'application/json' } });
+const sameSecret = (a: string, b: string) => {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  return left.length === right.length && timingSafeEqual(left, right);
+};
 
 const apiAuth = (request: Request) => {
   if (!config.apiKey) return true;
-  const authorization = request.headers.get('authorization');
-  return authorization === `Bearer ${config.apiKey}` || request.headers.get('x-api-key') === config.apiKey;
+  const authorization = request.headers.get('authorization') ?? '';
+  const bearer = authorization.toLowerCase().startsWith('bearer ') ? authorization.slice(7).trim() : '';
+  return sameSecret(bearer, config.apiKey) || sameSecret(request.headers.get('x-api-key') ?? '', config.apiKey);
 };
+
+const usageOf = (messages: ChatMessage[], answer: string) => {
+  const promptTokens = estimateTokens(messages.map((message) => message.content).join('\n'));
+  const completionTokens = estimateTokens(answer);
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: promptTokens + completionTokens,
+    note: 'estimated (chars/4); web UIs report no usage',
+  };
+};
+
+type ChannelEvent = { value: string } | { done: true; error?: unknown };
+
+/** Decouples the queued completion (callbacks) from the SSE stream (pull). */
+class DeltaChannel {
+  private items: string[] = [];
+  private finished = false;
+  private failure?: unknown;
+  private wake?: () => void;
+
+  push(text: string): void {
+    if (!text) return;
+    this.items.push(text);
+    this.wakeUp();
+  }
+
+  end(error?: unknown): void {
+    this.finished = true;
+    this.failure = error;
+    this.wakeUp();
+  }
+
+  async take(): Promise<ChannelEvent> {
+    while (true) {
+      const value = this.items.shift();
+      if (value !== undefined) return { value };
+      if (this.finished) return { done: true, error: this.failure };
+      await new Promise<void>((resolve) => {
+        this.wake = resolve;
+      });
+      this.wake = undefined;
+    }
+  }
+
+  private wakeUp(): void {
+    const wake = this.wake;
+    this.wake = undefined;
+    wake?.();
+  }
+}
 
 export function createApp() {
   const app = new Hono();
-  const queue = new SerialQueue();
+  const runners = new Map<ProviderId, ProviderRunner>();
+  for (const provider of Object.values(providers)) {
+    if (providerConfig(provider.id).enabled) runners.set(provider.id, new ProviderRunner(provider));
+  }
 
-  app.use('/v1/*', async (c, next) => {
-    if (!apiAuth(c.req.raw)) return c.body(JSON.stringify({ error: { message: 'Invalid or missing API key', type: 'authentication_error' } }), 401, { 'content-type': 'application/json' });
+  const requireKey = async (c: Context, next: Next) => {
+    if (!apiAuth(c.req.raw)) {
+      return c.body(
+        JSON.stringify({ error: { message: 'Incorrect or missing API key (Authorization: Bearer ...)', type: 'invalid_request_error', code: 'invalid_api_key' } }),
+        401,
+        { 'content-type': 'application/json' },
+      );
+    }
     await next();
-  });
-  app.get('/', (c) => c.json({ name: 'copilot-gui-api', status: 'ok', endpoints: ['/health', '/v1/models', '/v1/chat/completions'] }));
+  };
+  app.use('/v1/*', requireKey);
+  app.use('/debug/*', requireKey);
+
+  app.onError((error) => errorResponse(error));
+
+  const runnerForSite = (site: string): ProviderRunner => {
+    const direct = runners.get(site as ProviderId);
+    if (direct) return direct;
+    let provider;
+    try {
+      provider = resolveProvider(site);
+    } catch {
+      throw new BadRequest(`unknown or disabled site \`${site}\``);
+    }
+    const runner = runners.get(provider.id);
+    if (!runner) throw new SiteDisabled(`${provider.label} is disabled in ${config.configFile}`, provider.id);
+    return runner;
+  };
+
+  const isBusy = (runner: ProviderRunner) => runner.busy || runner.depth > 0;
+
+  app.get('/', (c) => c.json({ name: 'webai-gateway', status: 'ok', endpoints: ['/health', '/v1/models', '/v1/chat/completions', '/debug/sites'] }));
   app.get('/health', (c) => c.json({ status: 'ok', browser: 'persistent-playwright', authentication: config.apiKey ? 'required' : 'disabled' }));
-  app.get('/v1/models', (c) => c.json({ object: 'list', data: Object.values(providers).map((provider) => ({ id: provider.id, object: 'model', owned_by: 'local' })) }));
+  app.get('/healthz', (c) => c.json({ ok: true }));
+  app.get('/v1/models', (c) => c.json({
+    object: 'list',
+    data: [...runners.keys()].map((id) => ({ id, object: 'model', owned_by: 'webai-gateway' })),
+  }));
 
   app.post('/v1/chat/completions', async (c) => {
     const contentLength = Number(c.req.header('content-length') ?? 0);
-    if (contentLength > config.maxBodyBytes) return c.body(JSON.stringify({ error: { message: `Request body exceeds ${config.maxBodyBytes} bytes`, type: 'invalid_request_error' } }), 413, { 'content-type': 'application/json' });
+    if (contentLength > config.maxBodyBytes) {
+      return errorResponse(new BadRequest(`Request body exceeds ${config.maxBodyBytes} bytes`));
+    }
     const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
-    if (!parsed.success) return c.body(JSON.stringify({ error: { message: parsed.error.message, type: 'invalid_request_error' } }), 400, { 'content-type': 'application/json' });
+    if (!parsed.success) return errorResponse(new BadRequest(parsed.error.message));
 
     const { model, stream } = parsed.data;
     const messages = normalizeMessages(parsed.data.messages);
     let provider;
-    try { provider = resolveProvider(model); } catch (error) { return errorResponse(error instanceof Error ? error.message : 'Unsupported provider', 'invalid_request_error', 400); }
+    try {
+      provider = resolveProvider(model);
+    } catch (error) {
+      return errorResponse(new BadRequest(error instanceof Error ? error.message : 'Unsupported provider'));
+    }
+    const runner = runners.get(provider.id);
+    if (!runner) return errorResponse(new SiteDisabled(`${provider.label} is disabled in ${config.configFile}`, provider.id));
+
     const id = `chatcmpl-${randomUUID()}`;
     const created = Math.floor(Date.now() / 1000);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), config.requestTimeoutMs);
     c.req.raw.signal.addEventListener('abort', () => controller.abort(), { once: true });
-    let answer: string;
-    try {
-      answer = await queue.run(() => completeForProvider(provider, messages, { signal: controller.signal }));
-    } catch (error) {
-      if (controller.signal.aborted) return errorResponse('The provider request timed out or was cancelled', 'timeout_error', 504, 'provider_timeout');
-      return errorResponse(error instanceof Error ? error.message : 'Browser request failed', 'server_error', 500);
-    } finally { clearTimeout(timer); }
 
-    if (!stream) return c.json({ id, object: 'chat.completion', created, model, choices: [{ index: 0, message: { role: 'assistant', content: answer }, finish_reason: 'stop' }], usage: null });
+    if (!stream) {
+      let answer: string;
+      try {
+        answer = await runner.run(messages, { signal: controller.signal });
+      } catch (error) {
+        clearTimeout(timer);
+        return errorResponse(error, controller.signal.aborted);
+      }
+      clearTimeout(timer);
+      return c.json({
+        id,
+        object: 'chat.completion',
+        created,
+        model,
+        choices: [{ index: 0, message: { role: 'assistant', content: answer }, finish_reason: 'stop' }],
+        usage: usageOf(messages, answer),
+      });
+    }
+
+    const channel = new DeltaChannel();
+    let job: Promise<string>;
+    try {
+      job = runner.run(messages, { signal: controller.signal, onDelta: (delta) => channel.push(delta) });
+    } catch (error) {
+      clearTimeout(timer);
+      return errorResponse(error);
+    }
+    job.then(() => channel.end(), (error) => channel.end(error));
+    job.then(() => clearTimeout(timer), () => clearTimeout(timer));
+
+    // Wait for the first event so login/challenge/queue failures are real HTTP errors.
+    const first = await channel.take();
+    if ('done' in first && first.error) return errorResponse(first.error, controller.signal.aborted);
+
     const encoder = new TextEncoder();
-    const body = new ReadableStream({ start(streamController) {
-      const send = (chunk: CompletionChunk | '[DONE]') => streamController.enqueue(encoder.encode(`data: ${chunk === '[DONE]' ? '[DONE]' : JSON.stringify(chunk)}\n\n`));
-      send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] });
-      for (const part of answer.match(/.{1,80}/gs) ?? []) send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { content: part }, finish_reason: null }] });
-      send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }); send('[DONE]'); streamController.close();
-    } });
-    return new Response(body, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' } });
+    const body = new ReadableStream({
+      async start(streamController) {
+        const send = (chunk: CompletionChunk | '[DONE]' | { error: OpenAIError['error'] }) => {
+          streamController.enqueue(encoder.encode(`data: ${chunk === '[DONE]' ? '[DONE]' : JSON.stringify(chunk)}\n\n`));
+        };
+        send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] });
+
+        let event: ChannelEvent = first;
+        while (true) {
+          if ('value' in event) {
+            send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { content: event.value }, finish_reason: null }] });
+          } else if (event.error) {
+            const mapped = event.error instanceof GatewayError ? event.error : undefined;
+            send({
+              error: {
+                message: event.error instanceof Error ? event.error.message : 'Request failed',
+                type: mapped?.type ?? 'server_error',
+                code: mapped?.code ?? 'server_error',
+                ...(mapped?.site ? { site: mapped.site } : {}),
+              },
+            });
+            break;
+          } else {
+            send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
+            break;
+          }
+          event = await channel.take();
+        }
+        send('[DONE]');
+        streamController.close();
+      },
+      cancel() {
+        controller.abort();
+      },
+    });
+    return new Response(body, {
+      headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' },
+    });
   });
+
+  app.get('/debug/sites', (c) => c.json(Object.fromEntries([...runners].map(([id, runner]) => [id, {
+    queue_depth: runner.depth,
+    busy: runner.busy,
+    browser_open: isBrowserOpen(id),
+    last_error: runner.lastError ?? null,
+    last_ok: runner.lastOk ?? null,
+    min_delay_ms: runner.minDelayMs,
+  }]))));
+
+  app.post('/debug/:site/check', async (c) => {
+    const runner = runnerForSite(c.req.param('site'));
+    if (isBusy(runner)) throw new BadRequest(`${runner.provider.id}: site is busy; try again when idle`);
+    return c.json(await checkProvider(runner.provider));
+  });
+
+  app.get('/debug/:site/selectors', async (c) => {
+    const runner = runnerForSite(c.req.param('site'));
+    if (isBusy(runner)) throw new BadRequest(`${runner.provider.id}: site is busy; try again when idle`);
+    return c.json(await selectorReport(runner.provider));
+  });
+
+  app.post('/debug/:site/capture', async (c) => {
+    const runner = runnerForSite(c.req.param('site'));
+    if (isBusy(runner)) throw new BadRequest(`${runner.provider.id}: site is busy; try again when idle`);
+    return c.json({ path: await captureProvider(runner.provider, 'manual') });
+  });
+
+  app.post('/debug/:site/release', async (c) => {
+    const runner = runnerForSite(c.req.param('site'));
+    if (isBusy(runner)) throw new BadRequest(`${runner.provider.id}: site is busy; try again when idle`);
+    await releaseBrowser(runner.provider.id);
+    return c.json({ released: runner.provider.id });
+  });
+
   return app;
 }

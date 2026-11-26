@@ -2,7 +2,7 @@
 
 ## 1. Install prerequisites
 
-Install Bun 1.3+ and ensure you have an account for every web provider you intend to use.
+Install Bun 1.3+ and make sure you have an account for every web provider you intend to use.
 
 ```bash
 bun --version
@@ -12,34 +12,52 @@ bun --version
 
 ```bash
 bun install
+```
+
+You do **not** need Playwright's bundled Chromium if Chrome, Chromium, Brave or Edge is installed; the launcher finds it automatically. If none is installed:
+
+```bash
 bun run install-browser
 ```
 
-If the managed browser cannot be installed on your macOS version, point Playwright at an existing Chrome/Chromium executable. The launcher automatically detects standard macOS Chrome, Chrome Canary, Chromium, and Edge paths; use the environment variable for a custom install:
+On macOS versions Playwright no longer supports, point it at an existing browser:
 
 ```bash
 BROWSER_EXECUTABLE_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" bun run login copilot
 ```
 
-If you see `Executable doesn't exist at ...ms-playwright...`, Playwright's managed browser is missing. Either run `bun run install-browser` or use the executable-path override above. `bun run login copilot` must be run in headed mode so you can authenticate manually.
-
-## 3. Authenticate providers
-
-Run the interactive login flow:
+## 3. Log in once per provider
 
 ```bash
 bun run login copilot
 ```
 
-A visible browser opens the selected provider. Start with `bun run login copilot`; sign in manually, complete MFA or anti-bot challenges, and press Enter in the terminal. Credentials are not stored by this application; browser cookies are stored in the ignored `playwright-profile/` directory. You can authenticate another provider later with `bun run login claude`, for example.
+This opens a **plain, non-automated** Chrome window using `playwright-profile/copilot/`. Because Playwright's automation flags are not set, Microsoft, Google and Cloudflare sign-in flows work normally. Sign in manually, solve any captcha yourself, then **close the window**. Cookies stay in that provider's profile directory, which is git-ignored.
 
-To use Microsoft 365 Copilot Chat (enterprise) instead of the consumer Copilot, log in with your work or school Microsoft account:
+Other providers are independent:
 
 ```bash
-bun run login m365
+bun run login m365      # work/school Microsoft account
+bun run login claude
+bun run login gemini
 ```
 
-Then use `"model": "m365"` (aliases: `ms365`, `microsoft-365`, `copilot-enterprise`, `copilot-chat`) in requests. Full features require enterprise Copilot licensing on that account; free-tier M365 accounts see a limited chat.
+One profile can only be open in one browser at a time. If the server is running, release the profile first:
+
+```bash
+curl -X POST http://127.0.0.1:8787/debug/<provider>/release
+```
+
+Verify without sending a prompt:
+
+```bash
+bun run check copilot
+# {"site":"copilot","status":"ok"}
+
+bun run check                 # every enabled provider
+```
+
+A profile can be reused after any Chrome update; nothing about your password is stored by this project.
 
 ## 4. Start the API
 
@@ -47,10 +65,11 @@ Then use `"model": "m365"` (aliases: `ms365`, `microsoft-365`, `copilot-enterpri
 bun start
 ```
 
-The default address is `http://127.0.0.1:8787`. Check it:
+Default address: `http://127.0.0.1:8787`.
 
 ```bash
 curl http://127.0.0.1:8787/health
+curl http://127.0.0.1:8787/healthz
 curl http://127.0.0.1:8787/v1/models
 ```
 
@@ -62,7 +81,7 @@ curl http://127.0.0.1:8787/v1/chat/completions \
   -d '{"model":"claude","messages":[{"role":"user","content":"Say hello."}]}'
 ```
 
-Streaming responses use OpenAI-compatible SSE framing:
+Streaming responses use OpenAI-compatible SSE framing and arrive incrementally:
 
 ```bash
 curl -N http://127.0.0.1:8787/v1/chat/completions \
@@ -70,7 +89,18 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
   -d '{"model":"gemini","stream":true,"messages":[{"role":"user","content":"List three colors."}]}'
 ```
 
-Supported model aliases include `copilot`, `m365`, `chatgpt`, `gpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, and `devin`. OpenCode may send `tool` and `developer` messages or array-based text content; this server normalizes those into the browser prompt format.
+Supported model ids: `copilot`, `m365`, `chatgpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, `devin`. The `webai/` prefix is accepted, and OpenCode's `tool`/`developer` messages and array-based text parts are normalized.
+
+## Errors you will actually see
+
+| HTTP | code | what to do |
+|---|---|---|
+| 503 | `needs_login` | `bun run login <provider>` |
+| 503 | `needs_human` | solve the captcha/Cloudflare challenge yourself in a headed login window |
+| 429 | `queue_full` | wait; requests to one provider are queued and delayed |
+| 429 | `rate_limited` | the site says slow down; nothing retries |
+| 504 | `response_timeout` | the page never produced a reply; check `debug/` artifacts |
+| 502 | `adapter_error` | selectors drifted; run `bun run doctor <provider>` |
 
 ## Configuration
 
@@ -79,22 +109,54 @@ HOST=127.0.0.1
 PORT=8787
 HEADLESS=false
 PROFILE_DIR=./playwright-profile
-BROWSER_EXECUTABLE_PATH=/path/to/chromium
-REQUEST_TIMEOUT_MS=120000
+BROWSER_EXECUTABLE_PATH=/path/to/chrome
+REQUEST_TIMEOUT_MS=300000
 MAX_BODY_BYTES=2000000
 MAX_MESSAGES=128
 MAX_MESSAGE_CHARS=200000
 COMPOSER_MAX_CHARS=8000
+DEBUG_DIR=./debug
 API_KEY=change-me
+API_KEY_FILE=./config/api_key
+CONFIG_FILE=./gateway.config.json
 ```
 
-`COMPOSER_MAX_CHARS` caps what actually gets typed into the web UI's composer, independent of `MAX_MESSAGE_CHARS`. Agentic clients like OpenCode attach a system prompt and tool schemas to every request; a consumer chat composer reliably fails or hangs if asked to accept tens of thousands of characters in one paste, so only the most recent content (up to this limit) is sent to the page, oldest content is dropped first.
+`COMPOSER_MAX_CHARS` caps what actually gets typed into the web composer, independent of `MAX_MESSAGE_CHARS`. Agentic clients attach a system prompt and tool schemas to every request; a consumer chat composer fails or hangs on tens of thousands of characters in one paste, so only the most recent content is sent and the oldest is dropped first. System instructions are preserved separately because clients like aider need them to parse the reply.
 
-When `API_KEY` is set, send either `Authorization: Bearer change-me` or `x-api-key: change-me`. Keep the server bound to localhost unless you add network-level controls.
+`gateway.config.json` overrides per-site behavior and selectors without code edits:
+
+```json
+{
+  "sites": {
+    "chatgpt": { "headless": false },
+    "claude": { "minDelayMs": 8000 },
+    "gemini": { "selectors": { "input": ["rich-textarea div.ql-editor[contenteditable=\"true\"]"] } }
+  }
+}
+```
+
+## Debugging
+
+```bash
+bun run doctor claude     # status, selector match report, screenshot/DOM artifacts
+bun run check             # all enabled providers
+```
+
+With the server running:
+
+```bash
+curl http://127.0.0.1:8787/debug/sites
+curl -X POST http://127.0.0.1:8787/debug/claude/check
+curl http://127.0.0.1:8787/debug/claude/selectors
+curl -X POST http://127.0.0.1:8787/debug/claude/capture
+curl -X POST http://127.0.0.1:8787/debug/claude/release
+```
+
+Failures write `debug/<time>-<site>-<reason>/{screenshot.png,dom.html,meta.json}`.
 
 ## OpenAI SDK clients
 
-Configure the base URL as `http://127.0.0.1:8787/v1`, use a supported provider alias as the model, and use the configured API key or a placeholder when authentication is disabled.
+Base URL `http://127.0.0.1:8787/v1`, a provider id as the model, and the configured API key or a placeholder when authentication is off.
 
 ## Development and verification
 
@@ -103,12 +165,13 @@ bun run typecheck
 bun test
 ```
 
-The automated tests do not log into real services. Run live smoke tests manually after authentication because provider websites, selectors, regions, and account entitlements change frequently.
+The automated tests do not log into real services. Run live smoke tests manually after authentication because provider websites, selectors, regions and account entitlements change frequently.
 
 ## Troubleshooting
 
 - **Browser installation fails:** set `BROWSER_EXECUTABLE_PATH` to a compatible installed Chrome/Chromium binary.
-- **Login/challenge error:** run `bun run login copilot` with `HEADLESS=false` and complete the challenge manually.
-- **Empty response or timeout:** the provider UI likely changed, the account lacks access, or the response is still generating; inspect the visible browser and update that provider's selectors.
-- **401 response:** set `API_KEY` on the server and send the matching Bearer token or `x-api-key` header.
-- **Port already in use:** start with another port, e.g. `PORT=8788 bun start`.
+- **`needs_login` again after it worked:** the profile expired; run `bun run login <provider>`.
+- **`needs_human`:** Cloudflare or a captcha is challenging the session. Solve it in the login window; the gateway never bypasses it.
+- **Empty response or timeout:** run `bun run doctor <provider>`, inspect `debug/`, and update that provider's selectors (in `gateway.config.json` first, code second).
+- **401 response:** `API_KEY` is set; send `Authorization: Bearer <key>` or `x-api-key`.
+- **Port already in use:** `PORT=8788 bun start`.

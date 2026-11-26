@@ -1,3 +1,5 @@
+#!/usr/bin/env bun
+import { readFileSync } from 'node:fs';
 import { serve } from '@hono/node-server';
 import { closeAll, findBrowser, login } from './browser/browser.js';
 import { captureProvider, checkProvider, selectorReport } from './browser/web-ai.js';
@@ -6,13 +8,40 @@ import { logEvent } from './log.js';
 import { providerIds, providers, resolveProvider } from './providers.js';
 import { createApp } from './server/routes.js';
 
+const version = (() => {
+  try {
+    return (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string }).version ?? '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+})();
+
+const usage = `webai-gateway ${version}
+
+Usage:
+  bun start                      start the OpenAI-compatible API (default)
+  bun run login <provider>       open a headed browser to sign in
+  bun run check [provider...]    report login/challenge state
+  bun run doctor <provider>      status, selector report and artifacts
+  bun run models                 list provider ids
+  bun run keygen                 write an API key file (mode 600)
+  bun run gateway --version      print the version
+  bun run gateway --help         show this message
+
+Providers: ${providerIds.join(', ')}
+Docs: README.md, docs/GETTING_STARTED.md, docs/OPENCODE.md`;
+
 const [command = 'serve', ...args] = process.argv.slice(2);
 const fail = (message: string) => {
   console.error(message);
   process.exitCode = 1;
 };
 
-if (command === 'serve') {
+if (command === 'version' || command === '--version' || command === '-v') {
+  console.log(version);
+} else if (command === 'help' || command === '--help' || command === '-h') {
+  console.log(usage);
+} else if (command === 'serve') {
   let browserPath: string | undefined;
   try {
     browserPath = findBrowser();
@@ -23,7 +52,7 @@ if (command === 'serve') {
 
   const app = createApp();
   const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
-    console.log(`webai-gateway listening on http://${info.address}:${info.port}`);
+    console.log(`webai-gateway ${version} listening on http://${info.address}:${info.port}`);
     console.log(`models: ${enabledProviderIds().join(', ')}`);
     console.log(`browser: ${browserPath ?? "Playwright's bundled Chromium"}`);
     console.log(`profiles: ${config.profileDir}  debug: ${config.debugDir}  auth: ${config.apiKey ? 'required' : 'disabled'}`);
@@ -90,5 +119,5 @@ if (command === 'serve') {
   const file = writeApiKeyFile();
   console.log(`API key written to ${file} (not printed). Start with: API_KEY=$(cat ${file}) bun start`);
 } else {
-  fail(`Unknown command: ${command}. Use serve, login <provider>, check [provider...], doctor <provider>, models or keygen.`);
+  fail(`Unknown command: ${command}. Use serve, login <provider>, check [provider...], doctor <provider>, models, keygen, version or help.`);
 }

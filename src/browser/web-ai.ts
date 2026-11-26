@@ -227,10 +227,13 @@ const prefixOf = (text: string, emitted: string) => (text.startsWith(emitted) ? 
  * Watches the last assistant message grow and yields deltas as they appear.
  *
  * Completion is detected in two ways:
- *  - the stop button was visible and then disappeared (fast path, no settle
- *    delay), or
+ *  - the stop button was visible and has been gone for `STOP_GONE_GRACE_MS`, or
  *  - no stop selector / never seen, so the text must be unchanged for
  *    `settleMs` (the DeepSeek-style fallback).
+ *
+ * The grace period starts when the button disappears, not when the text last
+ * changed: the final render often lands a beat after the button goes, and
+ * reading the reply in between used to truncate the last chunk.
  */
 async function streamReply(
   page: Page,
@@ -246,6 +249,7 @@ async function streamReply(
   let lastText = '';
   let emitted = '';
   let sawGenerating = false;
+  let stoppedAt: number | undefined;
 
   while (true) {
     if (options.signal?.aborted) {
@@ -273,10 +277,15 @@ async function streamReply(
     }
 
     const generating = await isGenerating(page, selectors);
-    if (generating) sawGenerating = true;
+    if (generating) {
+      sawGenerating = true;
+      stoppedAt = undefined;
+    } else if (sawGenerating) {
+      stoppedAt ??= Date.now();
+    }
     if (lastText) {
+      if (stoppedAt !== undefined && Date.now() - stoppedAt >= STOP_GONE_GRACE_MS) break;
       const stableFor = Date.now() - lastChangeAt;
-      if (sawGenerating && !generating && stableFor >= STOP_GONE_GRACE_MS) break;
       if (!sawGenerating && stableFor >= settings.settleMs) break;
     }
 

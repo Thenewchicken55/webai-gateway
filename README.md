@@ -113,7 +113,7 @@ Captchas are never solved, limits are never retried, and nothing tries to evade 
 
 ## Configuration
 
-Environment (defaults shown):
+Environment (defaults shown). Copy [`.env.example`](.env.example) to `.env` and adjust; Bun loads it automatically and `.env` is git-ignored.
 
 ```bash
 HOST=127.0.0.1

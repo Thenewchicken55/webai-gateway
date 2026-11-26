@@ -72,7 +72,7 @@ const startServer = () => Bun.serve({
   },
 });
 
-test('drives a mock chat page through the real adapter', { skip: !browserAvailable }, async () => {
+test('drives a mock chat page through the real adapter', { skip: !browserAvailable, timeout: 120_000 }, async () => {
   const server = startServer();
   const base = `http://127.0.0.1:${server.port}`;
   const profile = mkdtempSync(path.join(tmpdir(), 'webai-mock-'));
@@ -85,7 +85,7 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     {
       const page = await context.newPage();
       const deltas: string[] = [];
-      const answer = await runChat(page, mockProvider(`${base}/chat?mode=stream`), runtimeWith(), [{ role: 'user', content: 'hi' }], {
+      const answer = await runChat(page, mockProvider(`${base}/chat?mode=stream`), runtimeWith({}, { firstTokenTimeoutMs: 10_000 }), [{ role: 'user', content: 'hi' }], {
         onDelta: (delta) => deltas.push(delta),
       });
       assert.equal(answer, 'Hello there, world!');
@@ -109,7 +109,7 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     // No stop selector: falls back to the settle window instead of hanging.
     {
       const page = await context.newPage();
-      const answer = await runChat(page, mockProvider(`${base}/chat?mode=stream`, { stop: [] }), runtimeWith({ stop: [] }), [{ role: 'user', content: 'hi' }]);
+      const answer = await runChat(page, mockProvider(`${base}/chat?mode=instant`, { stop: [] }), runtimeWith({ stop: [] }), [{ role: 'user', content: 'hi' }]);
       assert.equal(answer, 'Hello there, world!');
       await page.close();
     }

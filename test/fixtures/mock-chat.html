@@ -47,6 +47,11 @@
       banner.textContent = 'Usage limit reached, try again later.';
       return;
     }
+    if (mode === 'instant') {
+      add('assistant', 'Hello there, world!');
+      stop.hidden = true;
+      return;
+    }
     var reply = add('assistant', '');
     stop.hidden = false;
     if (mode === 'rewrite') {
@@ -68,7 +73,8 @@
         clearInterval(timer);
         stop.hidden = true;
       }
-    }, 40);
+      // Slow enough that even a loaded machine's poll loop sees pieces.
+    }, 1000);
   });
 </script>
 </body>

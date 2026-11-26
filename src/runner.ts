@@ -5,7 +5,12 @@ import type { ProviderConfig } from './providers.js';
 import type { ChatMessage } from './prompt.js';
 import { completeWithProvider, type CompletionOptions } from './browser/web-ai.js';
 
-export type RunOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void; onStart?: () => void };
+export type RunOptions = {
+  signal?: AbortSignal;
+  onDelta?: (delta: string) => void;
+  onStart?: () => void;
+  conversationId?: string;
+};
 
 export type RunRecord = { at: number; ok: boolean; ms: number; code?: string };
 

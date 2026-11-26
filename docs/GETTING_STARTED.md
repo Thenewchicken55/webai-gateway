@@ -91,6 +91,17 @@ curl -N http://127.0.0.1:8787/v1/chat/completions \
 
 Supported model ids: `copilot`, `m365`, `chatgpt`, `claude`, `gemini`, `google-ai-studio`, `deepseek`, `grok`, `perplexity`, `devin`. The `webai/` prefix is accepted, and OpenCode's `tool`/`developer` messages and array-based text parts are normalized.
 
+To continue an existing chat instead of opening a new one every turn, send a conversation id:
+
+```bash
+curl http://127.0.0.1:8787/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -H 'x-conversation-id: demo-1' \
+  -d '{"model":"claude","messages":[{"role":"user","content":"Say hello."}]}'
+```
+
+The first turn sends the whole flattened history; later turns send only the newest user message and the web UI keeps its own transcript. Idle pages are closed after `CONVERSATION_TTL_MS` and at most `MAX_CONVERSATIONS` are kept.
+
 ## Errors you will actually see
 
 | HTTP | code | what to do |
@@ -119,6 +130,8 @@ COMPOSER_MAX_CHARS=8000
 DEBUG_DIR=./debug
 LOG_LEVEL=info
 MAX_REQUESTS_PER_BROWSER=200
+CONVERSATION_TTL_MS=1800000
+MAX_CONVERSATIONS=8
 API_KEY=change-me
 API_KEY_FILE=./config/api_key
 CONFIG_FILE=./gateway.config.json

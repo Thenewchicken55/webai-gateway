@@ -81,7 +81,8 @@ console.log(result.choices[0].message.content);
 
 - Requests to the **same provider** are queued FIFO and run one at a time; a per-site minimum delay (default 5 s) separates them.
 - Requests to **different providers** can run in parallel because each has its own browser.
-- Each request opens a fresh chat, with the whole `messages` array flattened into one prompt. Aider's system instructions are preserved when long conversations are trimmed to `COMPOSER_MAX_CHARS`.
+- Each request opens a fresh chat by default, with the whole `messages` array flattened into one prompt. Aider's system instructions are preserved when long conversations are trimmed to `COMPOSER_MAX_CHARS`.
+- Send `x-conversation-id: <id>` (or `conversation_id` in the body) to reuse one chat page instead: the first turn sends the flattened history and later turns send only the newest user message, letting the web UI keep its own transcript. Idle conversations close after `CONVERSATION_TTL_MS`, and at most `MAX_CONVERSATIONS` are kept (LRU).
 - Replies are the DOM converted to light markdown (code fences, lists, bold, links), not just visible text.
 - `usage` is a chars/4 estimate; web UIs report none.
 - `temperature`, `max_tokens` and images are ignored (images become a placeholder).
@@ -131,6 +132,8 @@ COMPOSER_MAX_CHARS=8000
 DEBUG_DIR=./debug
 LOG_LEVEL=info                       # silent turns request logs off
 MAX_REQUESTS_PER_BROWSER=200         # recycle each profile's browser after N requests (0 disables)
+CONVERSATION_TTL_MS=1800000          # close an idle conversation page after 30 min
+MAX_CONVERSATIONS=8                  # LRU cap across providers
 CONFIG_FILE=./gateway.config.json
 ```
 

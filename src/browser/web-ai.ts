@@ -5,9 +5,10 @@ import { flattenMessages, type ChatMessage } from '../prompt.js';
 import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '../providers.js';
 import { captureArtifacts } from './debug.js';
 import { getPage, noteRequest, releaseBrowser, shouldRecycle } from './browser.js';
+import { conversationPage } from '../conversations.js';
 import { extractMarkdownLast } from './markdown.js';
 
-export type CompletionOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void };
+export type CompletionOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void; conversationId?: string };
 
 /** Everything the adapter needs for one provider, injectable for tests. */
 export type ChatRuntime = { settings: ProviderSettings; selectors: ProviderSelectors };
@@ -320,17 +321,42 @@ export async function runChat(
   messages: ChatMessage[],
   options: CompletionOptions = {},
 ): Promise<string> {
-  await openChat(page, provider, runtime.settings);
+  return runTurn(page, provider, runtime, flattenMessages(messages), options, true);
+}
+
+/** One turn on an already-open chat page (used by conversation affinity). */
+export async function runTurn(
+  page: Page,
+  provider: ProviderConfig,
+  runtime: ChatRuntime,
+  prompt: string,
+  options: CompletionOptions = {},
+  open = false,
+): Promise<string> {
+  if (open) await openChat(page, provider, runtime.settings);
   await ensureReady(page, provider, runtime);
   const repliesBefore = await countReplies(page, runtime.selectors);
-  await sendPrompt(page, provider, runtime, flattenMessages(messages));
+  await sendPrompt(page, provider, runtime, prompt);
   return streamReply(page, provider, runtime, repliesBefore, options);
+}
+
+/** The newest user message, for turns that continue an existing chat. */
+export function lastUserContent(messages: ChatMessage[]): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === 'user') return messages[index].content;
+  }
+  return flattenMessages(messages);
 }
 
 export async function completeWithProvider(provider: ProviderConfig, messages: ChatMessage[], options: CompletionOptions = {}): Promise<string> {
   noteRequest(provider.id);
   try {
     if (options.signal?.aborted) throw abortError();
+    if (options.conversationId) {
+      const { page, fresh } = await conversationPage(provider.id, options.conversationId);
+      const prompt = fresh ? flattenMessages(messages) : lastUserContent(messages);
+      return await runTurn(page, provider, runtimeFor(provider), prompt, options, fresh);
+    }
     const page = await getPage(provider.id);
     return await runChat(page, provider, runtimeFor(provider), messages, options);
   } catch (error) {

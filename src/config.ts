@@ -96,6 +96,9 @@ export const config = {
   composerMaxChars: positiveInt(process.env.COMPOSER_MAX_CHARS, 8_000),
   debugDir: path.resolve(process.env.DEBUG_DIR ?? './debug'),
   logLevel: (process.env.LOG_LEVEL ?? 'info').toLowerCase() === 'silent' ? 'silent' as const : 'info' as const,
+  conversationTtlMs: positiveInt(process.env.CONVERSATION_TTL_MS, 1_800_000),
+  maxConversations: positiveInt(process.env.MAX_CONVERSATIONS, 8),
+  toolEmulation: bool(process.env.TOOL_EMULATION, false),
 };
 
 function buildSelectors(base: ProviderSelectors, override: Partial<ProviderSelectors> = {}): ProviderSelectors {

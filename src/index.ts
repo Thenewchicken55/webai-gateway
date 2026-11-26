@@ -4,6 +4,7 @@ import { serve } from '@hono/node-server';
 import { closeAll, findBrowser, login } from './browser/browser.js';
 import { captureProvider, checkProvider, selectorReport } from './browser/web-ai.js';
 import { config, enabledProviderIds, writeApiKeyFile } from './config.js';
+import { closeConversations } from './conversations.js';
 import { logEvent } from './log.js';
 import { providerIds, providers, resolveProvider } from './providers.js';
 import { createApp } from './server/routes.js';
@@ -69,6 +70,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
 
   const shutdown = async (signal: NodeJS.Signals) => {
     logEvent({ event: 'shutdown', signal });
+    await closeConversations();
     await closeAll();
     process.exit(0);
   };

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { config, providerConfig, refreshConfig } from '../config.js';
 import { BadRequest, GatewayError, SiteDisabled, UnsupportedFeature } from '../errors.js';
 import { logEvent, newRequestId } from '../log.js';
+import { conversationStats, sanitizeConversationId } from '../conversations.js';
 import { estimateTokens, type ChatMessage } from '../prompt.js';
 import { providers, resolveProvider, type ProviderId } from '../providers.js';
 import { ProviderRunner } from '../runner.js';
@@ -15,6 +16,7 @@ import type { CompletionChunk, OpenAIError } from './types.js';
 const contentPartSchema = z.object({ type: z.string().optional(), text: z.string().optional() }).passthrough();
 const requestSchema = z.object({
   model: z.string().trim().min(1).default('copilot'),
+  conversation_id: z.string().trim().max(120).optional(),
   messages: z.array(z.object({
     role: z.enum(['system', 'user', 'assistant', 'tool', 'developer', 'function']),
     content: z.union([z.string().min(1), z.array(contentPartSchema).min(1)]),
@@ -212,6 +214,7 @@ export function createApp() {
     }
 
     const { model, stream } = parsed.data;
+    const conversationId = sanitizeConversationId(parsed.data.conversation_id ?? c.req.header('x-conversation-id') ?? undefined);
     const messages = normalizeMessages(parsed.data.messages);
     let provider;
     try {
@@ -246,6 +249,7 @@ export function createApp() {
         site: provider.id,
         model,
         stream,
+        conversation: conversationId ?? null,
         queue_ms: startedAt ? startedAt - queuedAt : null,
         first_token_ms: startedAt && firstTokenAt ? firstTokenAt - startedAt : null,
         ms: startedAt ? Date.now() - startedAt : null,
@@ -258,7 +262,11 @@ export function createApp() {
     if (!stream) {
       let answer: string;
       try {
-        answer = await runner.run(messages, { signal: controller.signal, onStart: startTimer });
+        answer = await runner.run(messages, {
+          signal: controller.signal,
+          onStart: startTimer,
+          ...(conversationId ? { conversationId } : {}),
+        });
       } catch (error) {
         stopTimer();
         logCompletion('error', { code: error instanceof GatewayError ? error.code : 'server_error' });
@@ -282,6 +290,7 @@ export function createApp() {
       job = runner.run(messages, {
         signal: controller.signal,
         onStart: startTimer,
+        ...(conversationId ? { conversationId } : {}),
         onDelta: (delta) => {
           firstTokenAt ??= Date.now();
           channel.push(delta);
@@ -349,6 +358,8 @@ export function createApp() {
       headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' },
     });
   });
+
+  app.get('/debug/conversations', (c) => c.json(conversationStats()));
 
   app.get('/debug/sites', (c) => c.json(Object.fromEntries([...runners].map(([id, runner]) => [id, {
     queue_depth: runner.depth,

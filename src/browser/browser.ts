@@ -14,6 +14,8 @@ const contexts = new Map<ProviderId, Promise<BrowserContext>>();
 const requestCounts = new Map<ProviderId, number>();
 /** Guards the close listener: a deliberate release must not clear a newer context. */
 const epochs = new Map<ProviderId, number>();
+/** Pages owned by conversations; the shared page must never navigate them away. */
+const reservedPages = new Set<Page>();
 
 export function findBrowser(): string | undefined {
   if (config.executablePath) {
@@ -102,10 +104,24 @@ export function shouldRecycle(id: ProviderId, limit = providerConfig(id).maxRequ
 
 export async function getPage(id: ProviderId): Promise<Page> {
   const context = await getContext(id);
-  const pages = context.pages().filter((page) => !page.isClosed());
+  const pages = context.pages().filter((page) => !page.isClosed() && !reservedPages.has(page));
   const page = pages[0] ?? await context.newPage();
   for (const extra of pages.slice(1)) await extra.close().catch(() => undefined);
   return page;
+}
+
+/** A fresh, unpinned tab (conversation affinity keeps it open across turns). */
+export async function newPage(id: ProviderId): Promise<Page> {
+  const context = await getContext(id);
+  return context.newPage();
+}
+
+export function reservePage(page: Page): void {
+  reservedPages.add(page);
+}
+
+export function unreservePage(page: Page): void {
+  reservedPages.delete(page);
 }
 
 /** The page only if a browser is already running (used for failure artifacts). */

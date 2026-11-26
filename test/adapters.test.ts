@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout } from '../src/errors.js';
-import { runChat, type ChatRuntime } from '../src/browser/web-ai.js';
+import { runChat, runTurn, type ChatRuntime } from '../src/browser/web-ai.js';
 import { writeArtifacts } from '../src/browser/debug.js';
 import { findBrowser } from '../src/browser/browser.js';
 import type { ProviderConfig, ProviderSelectors } from '../src/providers.js';
@@ -103,6 +103,21 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
       });
       assert.match(answer, /```js\nconst x = 1;\n```/);
       assert.equal(deltas.join(''), answer);
+      await page.close();
+    }
+
+    // Conversation affinity: later turns reuse the page and keep the log.
+    {
+      const page = await context.newPage();
+      const provider = mockProvider(`${base}/chat?mode=instant`);
+      const runtime = runtimeWith({}, { settleMs: 200 });
+      await page.goto(`${base}/chat?mode=instant`, { waitUntil: 'domcontentloaded' });
+      const first = await runTurn(page, provider, runtime, 'first question');
+      const second = await runTurn(page, provider, runtime, 'second question');
+      assert.equal(first, 'Hello there, world!');
+      assert.equal(second, 'Hello there, world!');
+      assert.equal(await page.locator('#log .user').count(), 2);
+      assert.equal(await page.locator('#log .assistant').count(), 2);
       await page.close();
     }
 

@@ -128,7 +128,11 @@ export const providers: Record<ProviderId, ProviderConfig> = {
     hostSuffixes: ['claude.ai'],
     loginUrlPatterns: ['claude\\.ai/login', '/login', '/logout'],
     selectors: {
-      input: ['div.ProseMirror[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt"]', 'textarea'],
+      input: [
+        'div.ProseMirror[contenteditable="true"]',
+        'div[contenteditable="true"][aria-label*="prompt"]',
+        'textarea',
+      ],
       send: ['button[aria-label="Send message"]', 'button[aria-label="Send Message"]', 'button[aria-label*="Send" i]'],
       stop: ['button[aria-label="Stop response"]', 'button[aria-label*="Stop" i]'],
       assistant: ['div.font-claude-response', 'div.font-claude-message', '[data-is-streaming]'],
@@ -144,11 +148,20 @@ export const providers: Record<ProviderId, ProviderConfig> = {
     hostSuffixes: ['gemini.google.com'],
     loginUrlPatterns: ['accounts\\.google\\.com', '/ServiceLogin', '/signin'],
     selectors: {
-      input: ['rich-textarea div.ql-editor[contenteditable="true"]', 'div.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][role="textbox"]', 'textarea'],
+      input: [
+        'rich-textarea div.ql-editor[contenteditable="true"]',
+        'div.ql-editor[contenteditable="true"]',
+        'div[contenteditable="true"][role="textbox"]',
+        'textarea',
+      ],
       send: ['button.send-button', 'button[aria-label*="Send message"]', 'button[aria-label*="Send" i]'],
       stop: ['button[aria-label*="Stop"]', 'button.stop'],
       assistant: ['model-response message-content', 'message-content.model-response-text', '.model-response-text'],
-      loggedOut: ['a[href*="accounts.google.com/ServiceLogin"]', 'a[aria-label^="Sign in"]', 'gem-button.mavatar-sign-in-button'],
+      loggedOut: [
+        'a[href*="accounts.google.com/ServiceLogin"]',
+        'a[aria-label^="Sign in"]',
+        'gem-button.mavatar-sign-in-button',
+      ],
       loggedIn: ['a[href*="accounts.google.com/SignOutOptions"]', 'a[aria-label^="Google Account"]'],
       errorBanner: ['[role="alert"]'],
     },
@@ -192,10 +205,21 @@ export const providers: Record<ProviderId, ProviderConfig> = {
     hostSuffixes: ['grok.com'],
     loginUrlPatterns: ['/sign-in', '/sign-up', 'accounts\\.x\\.ai', 'x\\.com/i/flow/login'],
     selectors: {
-      input: ['textarea[aria-label*="Ask"]', 'div.tiptap.ProseMirror[contenteditable="true"]', 'main textarea', 'textarea', 'div[contenteditable="true"]'],
+      input: [
+        'textarea[aria-label*="Ask"]',
+        'div.tiptap.ProseMirror[contenteditable="true"]',
+        'main textarea',
+        'textarea',
+        'div[contenteditable="true"]',
+      ],
       send: ['button[type="submit"][aria-label*="Submit"]', 'button[type="submit"]', 'button[aria-label*="Send" i]'],
       stop: ['button[aria-label*="Stop" i]', 'button[aria-label="Stop model response"]'],
-      assistant: ['div.message-bubble div.response-content-markdown', 'div.response-content-markdown', 'div.message-bubble', 'main'],
+      assistant: [
+        'div.message-bubble div.response-content-markdown',
+        'div.response-content-markdown',
+        'div.message-bubble',
+        'main',
+      ],
       loggedOut: ['a[href*="/sign-in"]', 'a[href*="/sign-up"]'],
       loggedIn: ['button[aria-label*="Account" i]', '[data-testid="user-menu"]'],
       errorBanner: ['[role="alert"]'],
@@ -238,17 +262,40 @@ export const providers: Record<ProviderId, ProviderConfig> = {
 export const providerIds = Object.keys(providers) as ProviderId[];
 
 const aliases: Record<string, ProviderId> = {
-  copilot: 'copilot', 'microsoft-copilot': 'copilot', bing: 'copilot',
-  m365: 'm365', ms365: 'm365', 'microsoft-365': 'm365', 'copilot-enterprise': 'm365',
-  'copilot-chat': 'm365', 'm365-copilot': 'm365', enterprise: 'm365',
-  openai: 'chatgpt', gpt: 'chatgpt', chatgpt: 'chatgpt',
-  anthropic: 'claude', claude: 'claude', google: 'gemini', gemini: 'gemini',
-  'ai-studio': 'google-ai-studio', 'google-ai-studio': 'google-ai-studio', deepseek: 'deepseek',
-  grok: 'grok', xai: 'grok', perplexity: 'perplexity', pplx: 'perplexity', devin: 'devin',
+  copilot: 'copilot',
+  'microsoft-copilot': 'copilot',
+  bing: 'copilot',
+  m365: 'm365',
+  ms365: 'm365',
+  'microsoft-365': 'm365',
+  'copilot-enterprise': 'm365',
+  'copilot-chat': 'm365',
+  'm365-copilot': 'm365',
+  enterprise: 'm365',
+  openai: 'chatgpt',
+  gpt: 'chatgpt',
+  chatgpt: 'chatgpt',
+  anthropic: 'claude',
+  claude: 'claude',
+  google: 'gemini',
+  gemini: 'gemini',
+  'ai-studio': 'google-ai-studio',
+  'google-ai-studio': 'google-ai-studio',
+  deepseek: 'deepseek',
+  grok: 'grok',
+  xai: 'grok',
+  perplexity: 'perplexity',
+  pplx: 'perplexity',
+  devin: 'devin',
 };
 
 export function resolveProvider(model: string): ProviderConfig {
-  const normalized = model.trim().toLowerCase().replace(/^webai\//, '').replaceAll('_', '-').replaceAll(' ', '-');
+  const normalized = model
+    .trim()
+    .toLowerCase()
+    .replace(/^webai\//, '')
+    .replaceAll('_', '-')
+    .replaceAll(' ', '-');
   const id = aliases[normalized];
   if (!id) throw new Error(`Unsupported provider/model: ${model}`);
   return providers[id];

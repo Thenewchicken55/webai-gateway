@@ -153,7 +153,7 @@ Per-site settings and selector overrides go in `gateway.config.json` (git-ignore
 }
 ```
 
-Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`, plus optional `modelOpen` (the picker button) and `model` (the options). Set `sites.<id>.model` to the option's visible text to choose a model before each new chat; that is per provider, so two configs can target different plans on the same site.
+Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`, plus optional `modelOpen` (the picker button) and `model` (the options). See [docs/SELECTORS.md](docs/SELECTORS.md) for a cookbook on finding and overriding them. Set `sites.<id>.model` to the option's visible text to choose a model before each new chat; that is per provider, so two configs can target different plans on the same site.
 
 `gateway.config.json` is re-read when its modification time changes, so edits apply on the next request without a restart. Every response carries an `x-request-id` (or echoes the one you send), and each request writes one JSON log line with `queue_ms`, `first_token_ms` and `ms` — never message content. Set `LOG_LEVEL=silent` to turn that off. `/debug/sites` also shows the last 20 results per provider, and `/debug/conversations` lists the live conversation pages.
 
@@ -193,6 +193,9 @@ Debug output can contain your conversations and account details; it stays local 
 ```bash
 bun run typecheck   # checks src and test
 bun run test        # LOG_LEVEL=silent, generous browser timeout
+bun run test:coverage
+bun run lint        # Biome format + lint
+bun run format      # rewrite formatting in place
 ```
 
 Tests cover provider resolution and selector groups, prompt trimming, the per-site queue (serialization, minimum delay, queue-full, failure recovery), route validation, error taxonomy, conversation-id sanitizing, profile separation and tool-emulation parsing. Mock-page tests drive the real adapter against a local fixture in headless Chromium (streaming, markdown rewrite, model picker, conversation turns, login wall, captcha, site limit, timeout, debug artifacts); they skip when no browser is available. Live logins are still not automated.

@@ -4,8 +4,12 @@
   "private": true,
   "description": "A local OpenAI-compatible gateway that drives multiple AI web interfaces.",
   "type": "module",
-  "bin": { "webai-gateway": "./src/index.ts" },
-  "engines": { "node": ">=22" },
+  "bin": {
+    "webai-gateway": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "packageManager": "bun@1.3.14",
   "scripts": {
     "start": "bun src/index.ts serve",
@@ -17,6 +21,9 @@
     "gateway": "bun src/index.ts",
     "typecheck": "bun node_modules/typescript/bin/tsc --noEmit",
     "test": "LOG_LEVEL=silent bun test --timeout 120000",
+    "test:coverage": "LOG_LEVEL=silent bun test --coverage --timeout 120000",
+    "lint": "biome check src test",
+    "format": "biome check --write src test",
     "install-browser": "bunx playwright install chromium"
   },
   "dependencies": {
@@ -26,6 +33,7 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
     "@types/node": "^22.10.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"

@@ -22,7 +22,10 @@ export function normalizeTools(tools: unknown[] | undefined): ToolFunction[] {
   for (const entry of tools ?? []) {
     if (!entry || typeof entry !== 'object') continue;
     const record = entry as Record<string, unknown>;
-    const fn = (record.function && typeof record.function === 'object' ? record.function : record) as Record<string, unknown>;
+    const fn = (record.function && typeof record.function === 'object' ? record.function : record) as Record<
+      string,
+      unknown
+    >;
     if (typeof fn.name !== 'string' || !fn.name.trim()) continue;
     normalized.push({
       name: fn.name.trim(),
@@ -58,11 +61,7 @@ function normalizeArguments(value: unknown): string {
 function callsOf(value: unknown): { name: string; arguments: string }[] {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
   const record = value as Record<string, unknown>;
-  const raw = Array.isArray(record.tool_calls)
-    ? record.tool_calls
-    : record.tool_call
-      ? [record.tool_call]
-      : [];
+  const raw = Array.isArray(record.tool_calls) ? record.tool_calls : record.tool_call ? [record.tool_call] : [];
   const calls: { name: string; arguments: string }[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;

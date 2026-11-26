@@ -12,7 +12,11 @@ if (!root) return '';
 root.querySelectorAll('script,style,svg,link,noscript').forEach((node) => node.remove());
 return root.outerHTML.slice(0, ${MAX_DOM_CHARS});`) as () => string;
 
-const stamp = () => new Date().toISOString().replace(/\.\d+Z$/, '').replace(/[:T]/g, '-');
+const stamp = () =>
+  new Date()
+    .toISOString()
+    .replace(/\.\d+Z$/, '')
+    .replace(/[:T]/g, '-');
 
 /**
  * Writes `debug/<time>-<site>-<reason>/{screenshot.png,dom.html,meta.json}`.

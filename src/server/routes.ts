@@ -15,38 +15,60 @@ import { isBrowserOpen, releaseProvider, sanitizeProfile } from '../browser/brow
 import type { CompletionChunk, OpenAIError } from './types.js';
 
 const contentPartSchema = z.object({ type: z.string().optional(), text: z.string().optional() }).passthrough();
-const requestSchema = z.object({
-  model: z.string().trim().min(1).default('copilot'),
-  conversation_id: z.string().trim().max(120).optional(),
-  messages: z.array(z.object({
-    role: z.enum(['system', 'user', 'assistant', 'tool', 'developer', 'function']),
-    content: z.union([z.string().min(1), z.array(contentPartSchema).min(1)]),
-  })).min(1).max(config.maxMessages),
-  stream: z.boolean().default(false),
-  temperature: z.number().finite().min(0).max(2).optional(),
-  max_tokens: z.number().int().positive().max(100_000).optional(),
-  // Declared so tool requests can be rejected explicitly instead of silently ignored.
-  tools: z.array(z.record(z.unknown())).optional(),
-  tool_choice: z.unknown().optional(),
-  functions: z.array(z.record(z.unknown())).optional(),
-  function_call: z.unknown().optional(),
-}).superRefine((value, ctx) => value.messages.forEach((message, index) => {
-  const content = normalizeContent(message.content);
-  if (!content.trim()) ctx.addIssue({ code: 'custom', path: ['messages', index, 'content'], message: 'message content cannot be empty' });
-  if (content.length > config.maxMessageChars) ctx.addIssue({ code: 'custom', path: ['messages', index, 'content'], message: `message exceeds ${config.maxMessageChars} characters` });
-}));
+const requestSchema = z
+  .object({
+    model: z.string().trim().min(1).default('copilot'),
+    conversation_id: z.string().trim().max(120).optional(),
+    messages: z
+      .array(
+        z.object({
+          role: z.enum(['system', 'user', 'assistant', 'tool', 'developer', 'function']),
+          content: z.union([z.string().min(1), z.array(contentPartSchema).min(1)]),
+        }),
+      )
+      .min(1)
+      .max(config.maxMessages),
+    stream: z.boolean().default(false),
+    temperature: z.number().finite().min(0).max(2).optional(),
+    max_tokens: z.number().int().positive().max(100_000).optional(),
+    // Declared so tool requests can be rejected explicitly instead of silently ignored.
+    tools: z.array(z.record(z.unknown())).optional(),
+    tool_choice: z.unknown().optional(),
+    functions: z.array(z.record(z.unknown())).optional(),
+    function_call: z.unknown().optional(),
+  })
+  .superRefine((value, ctx) =>
+    value.messages.forEach((message, index) => {
+      const content = normalizeContent(message.content);
+      if (!content.trim())
+        ctx.addIssue({
+          code: 'custom',
+          path: ['messages', index, 'content'],
+          message: 'message content cannot be empty',
+        });
+      if (content.length > config.maxMessageChars)
+        ctx.addIssue({
+          code: 'custom',
+          path: ['messages', index, 'content'],
+          message: `message exceeds ${config.maxMessageChars} characters`,
+        });
+    }),
+  );
 
 type ParsedRequest = z.infer<typeof requestSchema>;
 type ParsedMessage = ParsedRequest['messages'][number];
 
 function normalizeContent(content: string | { type?: string; text?: string; [key: string]: unknown }[]): string {
   if (typeof content === 'string') return content;
-  return content.map((part) => {
-    if (typeof part.text === 'string') return part.text;
-    const type = part.type ?? 'content';
-    if (type === 'image_url' || type === 'input_image' || type === 'image') return '[image omitted: not supported]';
-    return type === 'text' || type === 'input_text' ? '' : `[${type}]`;
-  }).filter(Boolean).join('\n');
+  return content
+    .map((part) => {
+      if (typeof part.text === 'string') return part.text;
+      const type = part.type ?? 'content';
+      if (type === 'image_url' || type === 'input_image' || type === 'image') return '[image omitted: not supported]';
+      return type === 'text' || type === 'input_text' ? '' : `[${type}]`;
+    })
+    .filter(Boolean)
+    .join('\n');
 }
 
 const normalizeMessages = (messages: ParsedMessage[]): ChatMessage[] =>
@@ -60,19 +82,35 @@ const retryHeaders = (error: unknown): Record<string, string> =>
 
 function errorResponse(error: unknown, aborted = false) {
   if (aborted) {
-    return jsonResponse({ error: { message: 'The provider request timed out or was cancelled', type: 'timeout_error', code: 'provider_timeout' } }, 504);
+    return jsonResponse(
+      {
+        error: {
+          message: 'The provider request timed out or was cancelled',
+          type: 'timeout_error',
+          code: 'provider_timeout',
+        },
+      },
+      504,
+    );
   }
   if (error instanceof GatewayError) {
-    return jsonResponse({
-      error: {
-        message: error.message,
-        type: error.type,
-        code: error.code,
-        ...(error.site ? { site: error.site } : {}),
-      } satisfies OpenAIError['error'],
-    }, error.status, retryHeaders(error));
+    return jsonResponse(
+      {
+        error: {
+          message: error.message,
+          type: error.type,
+          code: error.code,
+          ...(error.site ? { site: error.site } : {}),
+        } satisfies OpenAIError['error'],
+      },
+      error.status,
+      retryHeaders(error),
+    );
   }
-  return jsonResponse({ error: { message: error instanceof Error ? error.message : 'Request failed', type: 'server_error' } }, 500);
+  return jsonResponse(
+    { error: { message: error instanceof Error ? error.message : 'Request failed', type: 'server_error' } },
+    500,
+  );
 }
 
 const sameSecret = (a: string, b: string) => {
@@ -152,7 +190,14 @@ export function createApp() {
     await next();
     if (c.res) {
       c.res.headers.set('x-request-id', requestId);
-      logEvent({ event: 'request', id: requestId, method: c.req.method, path: c.req.path, status: c.res.status, ms: Date.now() - started });
+      logEvent({
+        event: 'request',
+        id: requestId,
+        method: c.req.method,
+        path: c.req.path,
+        status: c.res.status,
+        ms: Date.now() - started,
+      });
     }
   });
 
@@ -175,7 +220,13 @@ export function createApp() {
   const requireKey = async (c: Context, next: Next) => {
     if (!apiAuth(c.req.raw)) {
       return c.body(
-        JSON.stringify({ error: { message: 'Incorrect or missing API key (Authorization: Bearer ...)', type: 'invalid_request_error', code: 'invalid_api_key' } }),
+        JSON.stringify({
+          error: {
+            message: 'Incorrect or missing API key (Authorization: Bearer ...)',
+            type: 'invalid_request_error',
+            code: 'invalid_api_key',
+          },
+        }),
         401,
         { 'content-type': 'application/json' },
       );
@@ -190,7 +241,7 @@ export function createApp() {
   const runnerForSite = (site: string): ProviderRunner => {
     const direct = runners.get(site as ProviderId);
     if (direct) return direct;
-    let provider;
+    let provider: ProviderConfig;
     try {
       provider = resolveProvider(site);
     } catch {
@@ -203,13 +254,25 @@ export function createApp() {
 
   const isBusy = (runner: ProviderRunner) => runner.busy || runner.depth > 0;
 
-  app.get('/', (c) => c.json({ name: 'webai-gateway', status: 'ok', endpoints: ['/health', '/v1/models', '/v1/chat/completions', '/debug/sites', '/debug/conversations'] }));
-  app.get('/health', (c) => c.json({ status: 'ok', browser: 'persistent-playwright', authentication: config.apiKey ? 'required' : 'disabled' }));
+  app.get('/', (c) =>
+    c.json({
+      name: 'webai-gateway',
+      status: 'ok',
+      endpoints: ['/health', '/v1/models', '/v1/chat/completions', '/debug/sites', '/debug/conversations'],
+    }),
+  );
+  app.get('/health', (c) =>
+    c.json({ status: 'ok', browser: 'persistent-playwright', authentication: config.apiKey ? 'required' : 'disabled' }),
+  );
   app.get('/healthz', (c) => c.json({ ok: true }));
-  app.get('/v1/models', (c) => c.json({
-    object: 'list',
-    data: providerIds.filter((id) => providerConfig(id).enabled).map((id) => ({ id, object: 'model', owned_by: 'webai-gateway' })),
-  }));
+  app.get('/v1/models', (c) =>
+    c.json({
+      object: 'list',
+      data: providerIds
+        .filter((id) => providerConfig(id).enabled)
+        .map((id) => ({ id, object: 'model', owned_by: 'webai-gateway' })),
+    }),
+  );
 
   app.post('/v1/chat/completions', async (c) => {
     const contentLength = Number(c.req.header('content-length') ?? 0);
@@ -233,27 +296,34 @@ export function createApp() {
     const requestedTools = parsed.data.tools?.length ? parsed.data.tools : parsed.data.functions;
     if (requestedTools?.length) {
       if (!config.toolEmulation) {
-        return errorResponse(new UnsupportedFeature(
-          'Function/tool calling is not supported: this gateway drives chat web UIs that have no tool API. Remove `tools`/`functions`, use a text or whole-file edit mode, or set TOOL_EMULATION=true to emulate one non-streaming tool turn.',
-        ));
+        return errorResponse(
+          new UnsupportedFeature(
+            'Function/tool calling is not supported: this gateway drives chat web UIs that have no tool API. Remove `tools`/`functions`, use a text or whole-file edit mode, or set TOOL_EMULATION=true to emulate one non-streaming tool turn.',
+          ),
+        );
       }
       if (parsed.data.stream) {
-        return errorResponse(new UnsupportedFeature('Tool emulation supports non-streaming requests only; send "stream": false.'));
+        return errorResponse(
+          new UnsupportedFeature('Tool emulation supports non-streaming requests only; send "stream": false.'),
+        );
       }
     }
 
     const { model, stream } = parsed.data;
-    const conversationId = sanitizeConversationId(parsed.data.conversation_id ?? c.req.header('x-conversation-id') ?? undefined);
+    const conversationId = sanitizeConversationId(
+      parsed.data.conversation_id ?? c.req.header('x-conversation-id') ?? undefined,
+    );
     const profileHeader = c.req.header('x-profile');
     const profile = profileHeader ? sanitizeProfile(profileHeader) : undefined;
-    let provider;
+    let provider: ProviderConfig;
     try {
       provider = resolveProvider(model);
     } catch (error) {
       return errorResponse(new BadRequest(error instanceof Error ? error.message : 'Unsupported provider'));
     }
     const runner = runnerFor(provider);
-    if (!runner) return errorResponse(new SiteDisabled(`${provider.label} is disabled in ${config.configFile}`, provider.id));
+    if (!runner)
+      return errorResponse(new SiteDisabled(`${provider.label} is disabled in ${config.configFile}`, provider.id));
 
     const id = `chatcmpl-${randomUUID()}`;
     const created = Math.floor(Date.now() / 1000);
@@ -263,7 +333,11 @@ export function createApp() {
       return errorResponse(new BadRequest('No usable tools: every tool needs function.name'));
     }
     if (emulatedTools.length && conversationId) {
-      return errorResponse(new UnsupportedFeature('Tool emulation needs a fresh chat per turn; omit x-conversation-id when sending tools.'));
+      return errorResponse(
+        new UnsupportedFeature(
+          'Tool emulation needs a fresh chat per turn; omit x-conversation-id when sending tools.',
+        ),
+      );
     }
     const messages = normalizeMessages(parsed.data.messages);
     if (emulatedTools.length) messages.unshift({ role: 'system', content: emulationInstruction(emulatedTools) });
@@ -317,17 +391,25 @@ export function createApp() {
       logCompletion('ok');
       if (emulatedTools.length) {
         const reply = parseToolReply(answer);
-        const toolCalls = reply.toolCalls?.map((call) => ({ id: `call_${randomUUID()}`, type: 'function' as const, function: call }));
+        const toolCalls = reply.toolCalls?.map((call) => ({
+          id: `call_${randomUUID()}`,
+          type: 'function' as const,
+          function: call,
+        }));
         return c.json({
           id,
           object: 'chat.completion',
           created,
           model,
-          choices: [{
-            index: 0,
-            message: toolCalls ? { role: 'assistant', content: null, tool_calls: toolCalls } : { role: 'assistant', content: reply.content ?? answer },
-            finish_reason: toolCalls ? 'tool_calls' : 'stop',
-          }],
+          choices: [
+            {
+              index: 0,
+              message: toolCalls
+                ? { role: 'assistant', content: null, tool_calls: toolCalls }
+                : { role: 'assistant', content: reply.content ?? answer },
+              finish_reason: toolCalls ? 'tool_calls' : 'stop',
+            },
+          ],
           usage: usageOf(messages, answer),
         });
       }
@@ -383,7 +465,9 @@ export function createApp() {
         const send = (chunk: CompletionChunk | '[DONE]' | { error: OpenAIError['error'] }): boolean => {
           if (clientGone) return false;
           try {
-            streamController.enqueue(encoder.encode(`data: ${chunk === '[DONE]' ? '[DONE]' : JSON.stringify(chunk)}\n\n`));
+            streamController.enqueue(
+              encoder.encode(`data: ${chunk === '[DONE]' ? '[DONE]' : JSON.stringify(chunk)}\n\n`),
+            );
             return true;
           } catch {
             // The reader went away between the abort signal and this write.
@@ -392,12 +476,30 @@ export function createApp() {
             return false;
           }
         };
-        if (!send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })) return;
+        if (
+          !send({
+            id,
+            object: 'chat.completion.chunk',
+            created,
+            model,
+            choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }],
+          })
+        )
+          return;
 
         let event: ChannelEvent = first;
         while (true) {
           if ('value' in event) {
-            if (!send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { content: event.value }, finish_reason: null }] })) return;
+            if (
+              !send({
+                id,
+                object: 'chat.completion.chunk',
+                created,
+                model,
+                choices: [{ index: 0, delta: { content: event.value }, finish_reason: null }],
+              })
+            )
+              return;
           } else if (event.error) {
             const mapped = event.error instanceof GatewayError ? event.error : undefined;
             send({
@@ -410,7 +512,13 @@ export function createApp() {
             });
             break;
           } else {
-            send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] });
+            send({
+              id,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            });
             break;
           }
           event = await channel.take();
@@ -435,7 +543,7 @@ export function createApp() {
   app.get('/debug/conversations', (c) => c.json(conversationStats()));
 
   app.delete('/debug/conversations/:site/:id', async (c) => {
-    let provider;
+    let provider: ProviderConfig;
     try {
       provider = resolveProvider(c.req.param('site'));
     } catch {
@@ -444,18 +552,29 @@ export function createApp() {
     const id = sanitizeConversationId(c.req.param('id'));
     if (!id) throw new BadRequest('conversation id is empty after sanitizing');
     const profileHeader = c.req.header('x-profile');
-    return c.json({ reset: await resetConversation(provider.id, id, profileHeader ? sanitizeProfile(profileHeader) : 'default') });
+    return c.json({
+      reset: await resetConversation(provider.id, id, profileHeader ? sanitizeProfile(profileHeader) : 'default'),
+    });
   });
 
-  app.get('/debug/sites', (c) => c.json(Object.fromEntries([...runners].map(([id, runner]) => [id, {
-    queue_depth: runner.depth,
-    busy: runner.busy,
-    browser_open: isBrowserOpen(id),
-    last_error: runner.lastError ?? null,
-    last_ok: runner.lastOk ?? null,
-    min_delay_ms: runner.minDelayMs,
-    recent: runner.recent,
-  }]))));
+  app.get('/debug/sites', (c) =>
+    c.json(
+      Object.fromEntries(
+        [...runners].map(([id, runner]) => [
+          id,
+          {
+            queue_depth: runner.depth,
+            busy: runner.busy,
+            browser_open: isBrowserOpen(id),
+            last_error: runner.lastError ?? null,
+            last_ok: runner.lastOk ?? null,
+            min_delay_ms: runner.minDelayMs,
+            recent: runner.recent,
+          },
+        ]),
+      ),
+    ),
+  );
 
   app.post('/debug/:site/check', async (c) => {
     const runner = runnerForSite(c.req.param('site'));

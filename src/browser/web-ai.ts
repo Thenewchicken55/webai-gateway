@@ -1,6 +1,15 @@
 import type { Page } from 'playwright';
 import { config, providerConfig, providerSelectors, type ProviderSettings } from '../config.js';
-import { AdapterError, Cancelled, GatewayError, NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout, abortError } from '../errors.js';
+import {
+  AdapterError,
+  Cancelled,
+  GatewayError,
+  NeedsHuman,
+  NeedsLogin,
+  RateLimited,
+  ResponseTimeout,
+  abortError,
+} from '../errors.js';
 import { flattenMessages, type ChatMessage } from '../prompt.js';
 import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '../providers.js';
 import { captureArtifacts } from './debug.js';
@@ -24,8 +33,10 @@ export const runtimeFor = (provider: ProviderConfig): ChatRuntime => ({
   selectors: providerSelectors(provider),
 });
 
-const CHALLENGE_TITLE_RE = /just a moment|attention required|verify you are human|are you a robot|access denied|captcha|request could not be satisfied|403 forbidden|blocked/i;
-const LIMIT_RE = /too many requests|rate limit|usage limit|reached (your|the|our)[\w ]{0,30}limit|limit (reached|exceeded)|try again (later|in)/i;
+const CHALLENGE_TITLE_RE =
+  /just a moment|attention required|verify you are human|are you a robot|access denied|captcha|request could not be satisfied|403 forbidden|blocked/i;
+const LIMIT_RE =
+  /too many requests|rate limit|usage limit|reached (your|the|our)[\w ]{0,30}limit|limit (reached|exceeded)|try again (later|in)/i;
 
 /** How long the reply must be unchanged before a vanished stop button is trusted. */
 const STOP_GONE_GRACE_MS = 150;
@@ -37,7 +48,9 @@ type ProbeReport = Record<string, SelectorProbe[]>;
  * Same `new Function` trick as the markdown extractor: Bun rewrites named
  * functions with a `__name(...)` helper that does not exist in the page.
  */
-const probeFn = new Function('groups', `var out = {};
+const probeFn = new Function(
+  'groups',
+  `var out = {};
 Object.keys(groups).forEach(function (key) {
   out[key] = groups[key].map(function (selector) {
     var elements;
@@ -51,7 +64,8 @@ Object.keys(groups).forEach(function (key) {
     return { selector: selector, count: elements.length, visible: visible.length };
   });
 });
-return out;`) as (groups: Record<string, string[]>) => ProbeReport;
+return out;`,
+) as (groups: Record<string, string[]>) => ProbeReport;
 
 const bodyTailFn = new Function('return document.body ? document.body.innerText.slice(-4000) : "";') as () => string;
 
@@ -76,7 +90,10 @@ const urlDetail = (url: string): string => {
 };
 
 const needsLogin = (provider: ProviderConfig, why: string) =>
-  new NeedsLogin(`${provider.label}: not logged in (${why}). Run \`bun run login ${provider.id}\`, sign in with your own account, then close the window.`, provider.id);
+  new NeedsLogin(
+    `${provider.label}: not logged in (${why}). Run \`bun run login ${provider.id}\`, sign in with your own account, then close the window.`,
+    provider.id,
+  );
 
 /** URL patterns we know are login redirects. */
 function loginRedirect(provider: ProviderConfig, url: string): string | null {
@@ -94,13 +111,18 @@ function foreignHost(provider: ProviderConfig, url: string): string | null {
   return known ? null : `redirected to ${urlDetail(url)}`;
 }
 
-async function probe(page: Page, selectors: ProviderSelectors, ...groups: ProviderSelectorGroup[]): Promise<ProbeReport> {
+async function probe(
+  page: Page,
+  selectors: ProviderSelectors,
+  ...groups: ProviderSelectorGroup[]
+): Promise<ProbeReport> {
   const payload: Record<string, string[]> = {};
   for (const group of groups) payload[group] = selectors[group] ?? [];
   return page.evaluate(probeFn, payload);
 }
 
-const anyVisible = (report: ProbeReport, group: string) => (report[group] ?? []).some((entry) => (entry.visible ?? 0) > 0);
+const anyVisible = (report: ProbeReport, group: string) =>
+  (report[group] ?? []).some((entry) => (entry.visible ?? 0) > 0);
 
 async function checkHuman(page: Page, provider: ProviderConfig, selectors: ProviderSelectors): Promise<void> {
   const title = await page.title().catch(() => '');
@@ -190,7 +212,7 @@ async function sendPrompt(page: Page, provider: ProviderConfig, runtime: ChatRun
   if (sendSelector) {
     const button = page.locator(sendSelector).first();
     try {
-      if (await button.isVisible() && await button.isEnabled()) {
+      if ((await button.isVisible()) && (await button.isEnabled())) {
         await button.click();
         return;
       }
@@ -210,7 +232,11 @@ async function isGenerating(page: Page, selectors: ProviderSelectors): Promise<b
 async function stopGeneration(page: Page, selectors: ProviderSelectors): Promise<void> {
   const selector = joinSelectors(selectors.stop);
   if (!selector) return;
-  await page.locator(selector).first().click({ timeout: 2_000 }).catch(() => undefined);
+  await page
+    .locator(selector)
+    .first()
+    .click({ timeout: 2_000 })
+    .catch(() => undefined);
 }
 
 /** Pick a specific model from the site's picker when `sites.<id>.model` is set. */
@@ -229,7 +255,10 @@ async function selectModel(page: Page, provider: ProviderConfig, runtime: ChatRu
 
   const optionsSelector = joinSelectors(selectors.model);
   if (!optionsSelector) {
-    throw new AdapterError(`${provider.label}: model "${wanted}" is configured but no model selectors exist`, provider.id);
+    throw new AdapterError(
+      `${provider.label}: model "${wanted}" is configured but no model selectors exist`,
+      provider.id,
+    );
   }
   const option = page.locator(optionsSelector).filter({ hasText: wanted }).first();
   try {
@@ -245,12 +274,12 @@ async function selectModel(page: Page, provider: ProviderConfig, runtime: ChatRu
   await sleep(250);
 }
 
-async function limitMessage(page: Page, provider: ProviderConfig, selectors: ProviderSelectors): Promise<string | null> {
+async function limitMessage(page: Page, selectors: ProviderSelectors): Promise<string | null> {
   const bannerSelector = joinSelectors(selectors.errorBanner);
   if (bannerSelector) {
     const banner = page.locator(bannerSelector).first();
     if (await banner.isVisible().catch(() => false)) {
-      const text = await banner.innerText({ timeout: 2_000 }).catch(() => '');
+      const text = (await banner.textContent({ timeout: 2_000 }).catch(() => '')) ?? '';
       return text.slice(0, 200) || 'error banner visible';
     }
   }
@@ -329,11 +358,17 @@ async function streamReply(
     }
 
     if (!lastText && Date.now() - startedAt > settings.firstTokenTimeoutMs) {
-      const limit = await limitMessage(page, provider, selectors);
+      const limit = await limitMessage(page, selectors);
       if (limit) {
-        throw new RateLimited(`${provider.label} appears to show a limit message (${JSON.stringify(limit)}). Not retrying; wait and try later.`, provider.id);
+        throw new RateLimited(
+          `${provider.label} appears to show a limit message (${JSON.stringify(limit)}). Not retrying; wait and try later.`,
+          provider.id,
+        );
       }
-      throw new ResponseTimeout(`${provider.label}: no reply started within ${settings.firstTokenTimeoutMs}ms`, provider.id);
+      throw new ResponseTimeout(
+        `${provider.label}: no reply started within ${settings.firstTokenTimeoutMs}ms`,
+        provider.id,
+      );
     }
     if (Date.now() - startedAt > settings.maxResponseMs) {
       await stopGeneration(page, selectors);
@@ -387,7 +422,11 @@ export function lastUserContent(messages: ChatMessage[]): string {
   return flattenMessages(messages);
 }
 
-export async function completeWithProvider(provider: ProviderConfig, messages: ChatMessage[], options: CompletionOptions = {}): Promise<string> {
+export async function completeWithProvider(
+  provider: ProviderConfig,
+  messages: ChatMessage[],
+  options: CompletionOptions = {},
+): Promise<string> {
   noteRequest(provider.id, options.profile);
   try {
     if (options.signal?.aborted) throw abortError();

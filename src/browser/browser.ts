@@ -19,7 +19,11 @@ const reservedPages = new Set<Page>();
 
 /** `x-profile` values are client input, so keep only safe characters. */
 export function sanitizeProfile(value?: string): string {
-  const cleaned = value?.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+  const cleaned = value
+    ?.trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 32);
   return cleaned || 'default';
 }
 
@@ -33,7 +37,8 @@ export function profileDirName(id: ProviderId, profile = 'default'): string {
 
 export function findBrowser(): string | undefined {
   if (config.executablePath) {
-    if (!existsSync(config.executablePath)) throw new Error(`BROWSER_EXECUTABLE_PATH does not exist: ${config.executablePath}`);
+    if (!existsSync(config.executablePath))
+      throw new Error(`BROWSER_EXECUTABLE_PATH does not exist: ${config.executablePath}`);
     return config.executablePath;
   }
   const home = process.env.HOME ?? '';
@@ -126,7 +131,7 @@ export function shouldRecycle(
 export async function getPage(id: ProviderId, profile = 'default'): Promise<Page> {
   const context = await getContext(id, profile);
   const pages = context.pages().filter((page) => !page.isClosed() && !reservedPages.has(page));
-  const page = pages[0] ?? await context.newPage();
+  const page = pages[0] ?? (await context.newPage());
   for (const extra of pages.slice(1)) await extra.close().catch(() => undefined);
   return page;
 }
@@ -191,15 +196,16 @@ export async function closeAll(): Promise<void> {
   await Promise.all([...contexts.keys()].map((key) => releaseKey(key)));
 }
 
-const waitForEnter = () => new Promise<void>((resolve) => {
-  if (!process.stdin.isTTY) return resolve();
-  const onData = () => {
-    process.stdin.off('data', onData);
-    resolve();
-  };
-  process.stdin.once('data', onData);
-  process.stdin.resume();
-});
+const waitForEnter = () =>
+  new Promise<void>((resolve) => {
+    if (!process.stdin.isTTY) return resolve();
+    const onData = () => {
+      process.stdin.off('data', onData);
+      resolve();
+    };
+    process.stdin.once('data', onData);
+    process.stdin.resume();
+  });
 
 /**
  * Login opens the profile in a *plain* Chrome window without Playwright's
@@ -222,14 +228,18 @@ export async function login(providerName = 'copilot', profileName = 'default'): 
     console.log('Sign in there with your own account, complete any challenge, then CLOSE the window.');
     const openedAt = Date.now();
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-      const child = spawn(executable, [
-        `--user-data-dir=${dir}`,
-        '--password-store=basic',
-        '--no-first-run',
-        '--no-default-browser-check',
-        '--new-window',
-        provider.url,
-      ], { stdio: 'ignore' });
+      const child = spawn(
+        executable,
+        [
+          `--user-data-dir=${dir}`,
+          '--password-store=basic',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--new-window',
+          provider.url,
+        ],
+        { stdio: 'ignore' },
+      );
       child.once('error', reject);
       child.once('exit', (code) => resolve(code));
     });
@@ -241,8 +251,11 @@ export async function login(providerName = 'copilot', profileName = 'default'): 
     console.log(`Browser closed (exit ${exitCode ?? 'unknown'}).`);
   } else {
     console.log('No system Chrome/Chromium found; falling back to a Playwright browser window.');
-    const context = await chromium.launchPersistentContext(dir, { headless: false, viewport: { width: 1280, height: 900 } });
-    const page = context.pages()[0] ?? await context.newPage();
+    const context = await chromium.launchPersistentContext(dir, {
+      headless: false,
+      viewport: { width: 1280, height: 900 },
+    });
+    const page = context.pages()[0] ?? (await context.newPage());
     await page.goto(provider.url, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
     console.log('Sign in there, then press Enter in this terminal.');
     await waitForEnter();

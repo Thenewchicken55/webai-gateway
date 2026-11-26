@@ -8,13 +8,17 @@ const user = (content: string) => [{ role: 'user', content }];
 
 test('runs one job at a time per provider', async () => {
   const events: string[] = [];
-  const runner = new ProviderRunner(providers.copilot, async (_provider, messages) => {
-    const content = messages[0].content;
-    events.push(`start-${content}`);
-    await sleep(20);
-    events.push(`end-${content}`);
-    return content;
-  }, { minDelayMs: 0, maxQueue: 4 });
+  const runner = new ProviderRunner(
+    providers.copilot,
+    async (_provider, messages) => {
+      const content = messages[0].content;
+      events.push(`start-${content}`);
+      await sleep(20);
+      events.push(`end-${content}`);
+      return content;
+    },
+    { minDelayMs: 0, maxQueue: 4 },
+  );
 
   const [first, second] = await Promise.all([runner.run(user('a')), runner.run(user('b'))]);
   assert.deepEqual([first, second], ['a', 'b']);
@@ -22,10 +26,14 @@ test('runs one job at a time per provider', async () => {
 });
 
 test('rejects with queue_full when the queue is full', async () => {
-  const runner = new ProviderRunner(providers.copilot, async () => {
-    await sleep(30);
-    return 'ok';
-  }, { minDelayMs: 0, maxQueue: 1 });
+  const runner = new ProviderRunner(
+    providers.copilot,
+    async () => {
+      await sleep(30);
+      return 'ok';
+    },
+    { minDelayMs: 0, maxQueue: 1 },
+  );
 
   const first = runner.run(user('a'));
   assert.throws(() => runner.run(user('b')), /queue full/);
@@ -34,10 +42,14 @@ test('rejects with queue_full when the queue is full', async () => {
 
 test('waits the minimum delay between requests', async () => {
   const starts: number[] = [];
-  const runner = new ProviderRunner(providers.copilot, async () => {
-    starts.push(Date.now());
-    return 'ok';
-  }, { minDelayMs: 150, maxQueue: 4 });
+  const runner = new ProviderRunner(
+    providers.copilot,
+    async () => {
+      starts.push(Date.now());
+      return 'ok';
+    },
+    { minDelayMs: 150, maxQueue: 4 },
+  );
 
   await runner.run(user('a'));
   await runner.run(user('b'));
@@ -46,10 +58,14 @@ test('waits the minimum delay between requests', async () => {
 });
 
 test('continues after a failed job and records the error', async () => {
-  const runner = new ProviderRunner(providers.copilot, async (_provider, messages) => {
-    if (messages[0].content === 'boom') throw new Error('expected');
-    return 'ok';
-  }, { minDelayMs: 0, maxQueue: 4 });
+  const runner = new ProviderRunner(
+    providers.copilot,
+    async (_provider, messages) => {
+      if (messages[0].content === 'boom') throw new Error('expected');
+      return 'ok';
+    },
+    { minDelayMs: 0, maxQueue: 4 },
+  );
 
   await assert.rejects(runner.run(user('boom')), /expected/);
   assert.match(runner.lastError ?? '', /expected/);
@@ -58,10 +74,14 @@ test('continues after a failed job and records the error', async () => {
 });
 
 test('records recent results for /debug/sites', async () => {
-  const runner = new ProviderRunner(providers.copilot, async (_provider, messages) => {
-    if (messages[0].content === 'boom') throw new Error('expected');
-    return 'ok';
-  }, { minDelayMs: 0, maxQueue: 4 });
+  const runner = new ProviderRunner(
+    providers.copilot,
+    async (_provider, messages) => {
+      if (messages[0].content === 'boom') throw new Error('expected');
+      return 'ok';
+    },
+    { minDelayMs: 0, maxQueue: 4 },
+  );
 
   await runner.run(user('a'));
   await assert.rejects(runner.run(user('boom')), /expected/);

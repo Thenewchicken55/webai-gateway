@@ -11,11 +11,10 @@ import { findBrowser } from '../src/browser/browser.js';
 import type { ProviderConfig, ProviderSelectors } from '../src/providers.js';
 
 declare const Bun: {
-  serve(options: {
-    hostname: string;
+  serve(options: { hostname: string; port: number; fetch: (request: Request) => Response | Promise<Response> }): {
     port: number;
-    fetch: (request: Request) => Response | Promise<Response>;
-  }): { port: number; stop(force?: boolean): void };
+    stop(force?: boolean): void;
+  };
 };
 
 const fixture = readFileSync(new URL('./fixtures/mock-chat.html', import.meta.url), 'utf8');
@@ -52,7 +51,10 @@ const mockProvider = (url: string, overrides: Partial<ProviderSelectors> = {}): 
   selectors: selectors(overrides),
 });
 
-const runtimeWith = (overrides: Partial<ProviderSelectors> = {}, settings: Partial<ChatRuntime['settings']> = {}): ChatRuntime => {
+const runtimeWith = (
+  overrides: Partial<ProviderSelectors> = {},
+  settings: Partial<ChatRuntime['settings']> = {},
+): ChatRuntime => {
   const effective = selectors(overrides);
   const base: ChatRuntime['settings'] = {
     enabled: true,
@@ -70,15 +72,16 @@ const runtimeWith = (overrides: Partial<ProviderSelectors> = {}, settings: Parti
   return { selectors: effective, settings: { ...base, ...settings } };
 };
 
-const startServer = () => Bun.serve({
-  hostname: '127.0.0.1',
-  port: 0,
-  fetch(request) {
-    const url = new URL(request.url);
-    if (url.pathname === '/chat') return new Response(fixture, { headers: { 'content-type': 'text/html' } });
-    return new Response('not found', { status: 404 });
-  },
-});
+const startServer = () =>
+  Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === '/chat') return new Response(fixture, { headers: { 'content-type': 'text/html' } });
+      return new Response('not found', { status: 404 });
+    },
+  });
 
 test('drives a mock chat page through the real adapter', { skip: !browserAvailable, timeout: 120_000 }, async () => {
   const server = startServer();
@@ -93,9 +96,15 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     {
       const page = await context.newPage();
       const deltas: string[] = [];
-      const answer = await runChat(page, mockProvider(`${base}/chat?mode=stream`), runtimeWith({}, { firstTokenTimeoutMs: 10_000 }), [{ role: 'user', content: 'hi' }], {
-        onDelta: (delta) => deltas.push(delta),
-      });
+      const answer = await runChat(
+        page,
+        mockProvider(`${base}/chat?mode=stream`),
+        runtimeWith({}, { firstTokenTimeoutMs: 10_000 }),
+        [{ role: 'user', content: 'hi' }],
+        {
+          onDelta: (delta) => deltas.push(delta),
+        },
+      );
       assert.equal(answer, 'Hello there, world!');
       assert.equal(deltas.join(''), answer);
       assert.ok(deltas.length > 1, `expected several deltas, got ${JSON.stringify(deltas)}`);
@@ -106,9 +115,15 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     {
       const page = await context.newPage();
       const deltas: string[] = [];
-      const answer = await runChat(page, mockProvider(`${base}/chat?mode=rewrite`), runtimeWith(), [{ role: 'user', content: 'code' }], {
-        onDelta: (delta) => deltas.push(delta),
-      });
+      const answer = await runChat(
+        page,
+        mockProvider(`${base}/chat?mode=rewrite`),
+        runtimeWith(),
+        [{ role: 'user', content: 'code' }],
+        {
+          onDelta: (delta) => deltas.push(delta),
+        },
+      );
       assert.match(answer, /```js\nconst x = 1;\n```/);
       assert.equal(deltas.join(''), answer);
       await page.close();
@@ -124,7 +139,7 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
         runtimeWith(picker, { model: 'Deep', settleMs: 200 }),
         [{ role: 'user', content: 'hi' }],
       );
-      assert.equal((await page.locator('#selected-model').innerText()).trim(), 'model:Deep');
+      assert.equal((await page.locator('#selected-model').textContent())?.trim(), 'model:Deep');
       await page.close();
     }
 
@@ -132,7 +147,10 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     {
       const page = await context.newPage();
       await assert.rejects(
-        () => runChat(page, mockProvider(`${base}/chat?mode=instant`), runtimeWith({}, { model: 'Nope' }), [{ role: 'user', content: 'hi' }]),
+        () =>
+          runChat(page, mockProvider(`${base}/chat?mode=instant`), runtimeWith({}, { model: 'Nope' }), [
+            { role: 'user', content: 'hi' },
+          ]),
         (error: unknown) => error instanceof AdapterError && /model selectors/.test(error.message),
       );
       await page.close();
@@ -156,7 +174,12 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     // No stop selector: falls back to the settle window instead of hanging.
     {
       const page = await context.newPage();
-      const answer = await runChat(page, mockProvider(`${base}/chat?mode=instant`, { stop: [] }), runtimeWith({ stop: [] }), [{ role: 'user', content: 'hi' }]);
+      const answer = await runChat(
+        page,
+        mockProvider(`${base}/chat?mode=instant`, { stop: [] }),
+        runtimeWith({ stop: [] }),
+        [{ role: 'user', content: 'hi' }],
+      );
       assert.equal(answer, 'Hello there, world!');
       await page.close();
     }
@@ -175,7 +198,8 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     {
       const page = await context.newPage();
       await assert.rejects(
-        () => runChat(page, mockProvider(`${base}/chat?mode=challenge`), runtimeWith(), [{ role: 'user', content: 'hi' }]),
+        () =>
+          runChat(page, mockProvider(`${base}/chat?mode=challenge`), runtimeWith(), [{ role: 'user', content: 'hi' }]),
         (error: unknown) => error instanceof NeedsHuman && error.code === 'needs_human',
       );
       await page.close();
@@ -185,7 +209,10 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     {
       const page = await context.newPage();
       await assert.rejects(
-        () => runChat(page, mockProvider(`${base}/chat?mode=limit`), runtimeWith({}, { firstTokenTimeoutMs: 600 }), [{ role: 'user', content: 'hi' }]),
+        () =>
+          runChat(page, mockProvider(`${base}/chat?mode=limit`), runtimeWith({}, { firstTokenTimeoutMs: 600 }), [
+            { role: 'user', content: 'hi' },
+          ]),
         (error: unknown) => error instanceof RateLimited && /limit/i.test(error.message),
       );
       await page.close();
@@ -195,7 +222,10 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     {
       const page = await context.newPage();
       await assert.rejects(
-        () => runChat(page, mockProvider(`${base}/chat?mode=silent`), runtimeWith({}, { firstTokenTimeoutMs: 400 }), [{ role: 'user', content: 'hi' }]),
+        () =>
+          runChat(page, mockProvider(`${base}/chat?mode=silent`), runtimeWith({}, { firstTokenTimeoutMs: 400 }), [
+            { role: 'user', content: 'hi' },
+          ]),
         (error: unknown) => error instanceof ResponseTimeout && error.code === 'response_timeout',
       );
       await page.close();
@@ -211,7 +241,11 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
       assert.ok(existsSync(path.join(dir, 'screenshot.png')));
       assert.ok(existsSync(path.join(dir, 'dom.html')));
       assert.ok(existsSync(path.join(dir, 'meta.json')));
-      const meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8')) as { site: string; reason: string; selectors?: unknown };
+      const meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8')) as {
+        site: string;
+        reason: string;
+        selectors?: unknown;
+      };
       assert.equal(meta.site, 'copilot');
       assert.equal(meta.reason, 'unit test');
       assert.deepEqual(meta.selectors, { demo: true });

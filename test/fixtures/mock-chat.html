@@ -38,18 +38,18 @@
     document.getElementById('challenge').hidden = false;
   }
 
-  document.getElementById('models-button').addEventListener('click', function () {
+  document.getElementById('models-button').addEventListener('click', () => {
     var menu = document.getElementById('models');
     menu.hidden = !menu.hidden;
   });
-  Array.prototype.forEach.call(document.querySelectorAll('#models .option'), function (option) {
-    option.addEventListener('click', function () {
+  Array.prototype.forEach.call(document.querySelectorAll('#models .option'), (option) => {
+    option.addEventListener('click', () => {
       document.getElementById('selected-model').textContent = 'model:' + option.textContent;
       document.getElementById('models').hidden = true;
     });
   });
 
-  send.addEventListener('click', function () {
+  send.addEventListener('click', () => {
     var prompt = composer.value;
     if (!prompt) return;
     add('user', prompt);
@@ -69,9 +69,9 @@
     var reply = add('assistant', '');
     stop.hidden = false;
     if (mode === 'rewrite') {
-      setTimeout(function () {
+      setTimeout(() => {
         reply.textContent = 'partial';
-        setTimeout(function () {
+        setTimeout(() => {
           reply.innerHTML = 'partial<br><br><pre><code class="language-js">const x = 1;</code></pre>';
           stop.hidden = true;
         }, 60);
@@ -80,7 +80,7 @@
     }
     var chunks = ['Hello', ' there', ', world!'];
     var index = 0;
-    var timer = setInterval(function () {
+    var timer = setInterval(() => {
       reply.textContent += chunks[index];
       index += 1;
       if (index >= chunks.length) {

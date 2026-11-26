@@ -13,7 +13,10 @@ export const conversationKey = (providerId: string, conversationId: string, prof
 /** Conversation ids arrive from clients, so keep only safe characters. */
 export function sanitizeConversationId(value: string | undefined): string | undefined {
   if (!value) return undefined;
-  const cleaned = value.trim().replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 120);
+  const cleaned = value
+    .trim()
+    .replace(/[^a-zA-Z0-9._:-]/g, '')
+    .slice(0, 120);
   return cleaned || undefined;
 }
 
@@ -49,7 +52,11 @@ export function sweepConversations(now = Date.now()): void {
  * flattened history; otherwise only the newest user message is sent and the
  * web UI keeps its own transcript.
  */
-export async function conversationPage(providerId: ProviderId, conversationId: string, profile = 'default'): Promise<{ page: Page; fresh: boolean }> {
+export async function conversationPage(
+  providerId: ProviderId,
+  conversationId: string,
+  profile = 'default',
+): Promise<{ page: Page; fresh: boolean }> {
   sweepConversations();
   const key = conversationKey(providerId, conversationId, profile);
   const existing = sessions.get(key);
@@ -70,7 +77,11 @@ export async function conversationPage(providerId: ProviderId, conversationId: s
   return { page, fresh: true };
 }
 
-export async function resetConversation(providerId: ProviderId, conversationId: string, profile = 'default'): Promise<boolean> {
+export async function resetConversation(
+  providerId: ProviderId,
+  conversationId: string,
+  profile = 'default',
+): Promise<boolean> {
   const key = conversationKey(providerId, conversationId, profile);
   if (!sessions.has(key)) return false;
   evict(key);

@@ -6,12 +6,15 @@ import { captureProvider, checkProvider, selectorReport } from './browser/web-ai
 import { config, enabledProviderIds, writeApiKeyFile } from './config.js';
 import { closeConversations } from './conversations.js';
 import { logEvent } from './log.js';
-import { providerIds, providers, resolveProvider } from './providers.js';
+import { providerIds, providers, resolveProvider, type ProviderId } from './providers.js';
 import { createApp } from './server/routes.js';
 
 const version = (() => {
   try {
-    return (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string }).version ?? '0.0.0';
+    return (
+      (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: string }).version ??
+      '0.0.0'
+    );
   } catch {
     return '0.0.0';
   }
@@ -23,7 +26,7 @@ Usage:
   bun start                      start the OpenAI-compatible API (default)
   bun run login <provider> [profile]  open a headed browser to sign in
   bun run check [provider...]    report login/challenge state
-  bun run doctor <provider>      status, selector report and artifacts
+  bun run doctor <provider>|--all  status, selector report and artifacts
   bun run models                 list provider ids
   bun run keygen                 write an API key file (mode 600)
   bun run gateway --version      print the version
@@ -56,7 +59,9 @@ if (command === 'version' || command === '--version' || command === '-v') {
     console.log(`webai-gateway ${version} listening on http://${info.address}:${info.port}`);
     console.log(`models: ${enabledProviderIds().join(', ')}`);
     console.log(`browser: ${browserPath ?? "Playwright's bundled Chromium"}`);
-    console.log(`profiles: ${config.profileDir}  debug: ${config.debugDir}  auth: ${config.apiKey ? 'required' : 'disabled'}`);
+    console.log(
+      `profiles: ${config.profileDir}  debug: ${config.debugDir}  auth: ${config.apiKey ? 'required' : 'disabled'}`,
+    );
   });
 
   server.on('error', (error: Error) => {
@@ -87,7 +92,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
     fail(error instanceof Error ? error.message : String(error));
   }
 } else if (command === 'check') {
-  let ids;
+  let ids: ProviderId[] | undefined;
   try {
     ids = args.length ? args.map((arg) => resolveProvider(arg).id) : enabledProviderIds();
   } catch (error) {
@@ -106,11 +111,21 @@ if (command === 'version' || command === '--version' || command === '-v') {
   }
 } else if (command === 'doctor') {
   try {
-    const provider = resolveProvider(args[0] ?? 'copilot');
-    console.log(JSON.stringify(await checkProvider(provider), null, 2));
-    console.log(JSON.stringify(await selectorReport(provider), null, 2));
-    console.log('artifacts:', await captureProvider(provider, 'doctor'));
+    const targets =
+      args[0] === '--all' ? enabledProviderIds().map((id) => providers[id]) : [resolveProvider(args[0] ?? 'copilot')];
+    let unhealthy = false;
+    for (const provider of targets) {
+      const status = await checkProvider(provider);
+      console.log(JSON.stringify(status, null, 2));
+      if (status.status !== 'ok') {
+        unhealthy = true;
+        continue;
+      }
+      console.log(JSON.stringify(await selectorReport(provider), null, 2));
+      console.log('artifacts:', await captureProvider(provider, 'doctor'));
+    }
     await closeAll();
+    if (unhealthy) process.exitCode = 1;
   } catch (error) {
     await closeAll();
     fail(error instanceof Error ? error.message : String(error));
@@ -121,5 +136,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
   const file = writeApiKeyFile();
   console.log(`API key written to ${file} (not printed). Start with: API_KEY=$(cat ${file}) bun start`);
 } else {
-  fail(`Unknown command: ${command}. Use serve, login <provider>, check [provider...], doctor <provider>, models, keygen, version or help.`);
+  fail(
+    `Unknown command: ${command}. Use serve, login <provider>, check [provider...], doctor <provider>, models, keygen, version or help.`,
+  );
 }

@@ -9,7 +9,10 @@ test('passes a short conversation through with role labels', () => {
 
 test('keeps the system prompt when trimming a long conversation', () => {
   const system = 'SYSTEM-INSTRUCTIONS '.repeat(50);
-  const history = Array.from({ length: 20 }, (_, index) => ({ role: 'user', content: `turn ${index} ${'x'.repeat(300)}` }));
+  const history = Array.from({ length: 20 }, (_, index) => ({
+    role: 'user',
+    content: `turn ${index} ${'x'.repeat(300)}`,
+  }));
   const flattened = flattenMessages([{ role: 'system', content: system }, ...history], 1_200);
   assert.ok(flattened.includes('SYSTEM-INSTRUCTIONS'));
   assert.ok(flattened.includes('earlier context truncated'));

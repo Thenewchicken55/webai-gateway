@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import { emulationInstruction, normalizeTools, parseToolReply } from '../src/tools.js';
 
 const definitions = [
-  { type: 'function', function: { name: 'read_file', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } } },
+  {
+    type: 'function',
+    function: {
+      name: 'read_file',
+      description: 'Read a file',
+      parameters: { type: 'object', properties: { path: { type: 'string' } } },
+    },
+  },
   { name: 'write_file' },
   { type: 'function', function: { description: 'missing name' } },
   { nonsense: true },
@@ -11,7 +18,10 @@ const definitions = [
 
 test('normalizes OpenAI and bare tool definitions', () => {
   const tools = normalizeTools(definitions);
-  assert.deepEqual(tools.map((tool) => tool.name), ['read_file', 'write_file']);
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ['read_file', 'write_file'],
+  );
   assert.equal(tools[0].description, 'Read a file');
   assert.deepEqual(tools[0].parameters, { type: 'object', properties: { path: { type: 'string' } } });
   assert.equal(tools[1].description, undefined);
@@ -31,7 +41,9 @@ test('parses a fenced tool call', () => {
 });
 
 test('parses a prose-wrapped tool call', () => {
-  const reply = parseToolReply('I will read it.\n{"tool_calls":[{"name":"read_file","arguments":{"path":"a.ts"}}]}\nDone.');
+  const reply = parseToolReply(
+    'I will read it.\n{"tool_calls":[{"name":"read_file","arguments":{"path":"a.ts"}}]}\nDone.',
+  );
   assert.deepEqual(reply.toolCalls, [{ name: 'read_file', arguments: '{"path":"a.ts"}' }]);
 });
 

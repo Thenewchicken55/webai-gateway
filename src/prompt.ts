@@ -17,20 +17,25 @@ export type ChatMessage = { role: string; content: string };
  * that's useless without them.
  */
 export const flattenMessages = (messages: ChatMessage[], maxChars = config.composerMaxChars): string => {
-  const systemText = messages.filter((message) => message.role === 'system').map((message) => message.content).join('\n\n');
-  const restFlat = messages.filter((message) => message.role !== 'system')
-    .map((message) => `${message.role.toUpperCase()}:\n${message.content}`).join('\n\n');
+  const systemText = messages
+    .filter((message) => message.role === 'system')
+    .map((message) => message.content)
+    .join('\n\n');
+  const restFlat = messages
+    .filter((message) => message.role !== 'system')
+    .map((message) => `${message.role.toUpperCase()}:\n${message.content}`)
+    .join('\n\n');
   const full = systemText ? `SYSTEM:\n${systemText}\n\n${restFlat}` : restFlat;
   if (full.length <= maxChars) return full;
 
   const systemBudget = Math.min(systemText.length, Math.floor(maxChars * 0.6));
-  const truncatedSystem = systemText.length > systemBudget
-    ? `${systemText.slice(0, systemBudget)}\n[...system prompt truncated...]`
-    : systemText;
+  const truncatedSystem =
+    systemText.length > systemBudget
+      ? `${systemText.slice(0, systemBudget)}\n[...system prompt truncated...]`
+      : systemText;
   const remainingBudget = Math.max(0, maxChars - truncatedSystem.length - 40);
-  const truncatedRest = restFlat.length > remainingBudget
-    ? `[earlier context truncated]\n\n${restFlat.slice(-remainingBudget)}`
-    : restFlat;
+  const truncatedRest =
+    restFlat.length > remainingBudget ? `[earlier context truncated]\n\n${restFlat.slice(-remainingBudget)}` : restFlat;
   return truncatedSystem ? `SYSTEM:\n${truncatedSystem}\n\n${truncatedRest}` : truncatedRest;
 };
 

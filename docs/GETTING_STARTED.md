@@ -147,7 +147,7 @@ CONFIG_FILE=./gateway.config.json
 {
   "sites": {
     "chatgpt": { "headless": false },
-    "claude": { "minDelayMs": 8000 },
+    "claude": { "minDelayMs": 8000, "model": "Sonnet 4.5" },
     "gemini": { "selectors": { "input": ["rich-textarea div.ql-editor[contenteditable=\"true\"]"] } }
   }
 }

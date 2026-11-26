@@ -207,6 +207,35 @@ async function stopGeneration(page: Page, selectors: ProviderSelectors): Promise
   await page.locator(selector).first().click({ timeout: 2_000 }).catch(() => undefined);
 }
 
+/** Pick a specific model from the site's picker when `sites.<id>.model` is set. */
+async function selectModel(page: Page, provider: ProviderConfig, runtime: ChatRuntime): Promise<void> {
+  const wanted = runtime.settings.model?.trim();
+  if (!wanted) return;
+  const { settings, selectors } = runtime;
+
+  const openSelector = joinSelectors(selectors.modelOpen);
+  if (openSelector) {
+    const trigger = page.locator(openSelector).first();
+    if (await trigger.isVisible().catch(() => false)) {
+      await trigger.click({ timeout: settings.readyTimeoutMs }).catch(() => undefined);
+    }
+  }
+
+  const optionsSelector = joinSelectors(selectors.model);
+  if (!optionsSelector) {
+    throw new AdapterError(`${provider.label}: model "${wanted}" is configured but no model selectors exist`, provider.id);
+  }
+  const option = page.locator(optionsSelector).filter({ hasText: wanted }).first();
+  if ((await option.count()) === 0) {
+    throw new AdapterError(
+      `${provider.label}: model "${wanted}" was not offered by the page; update selectors.model or sites.${provider.id}.model`,
+      provider.id,
+    );
+  }
+  await option.click({ timeout: settings.readyTimeoutMs });
+  await sleep(250);
+}
+
 async function limitMessage(page: Page, provider: ProviderConfig, selectors: ProviderSelectors): Promise<string | null> {
   const bannerSelector = joinSelectors(selectors.errorBanner);
   if (bannerSelector) {
@@ -335,6 +364,7 @@ export async function runTurn(
 ): Promise<string> {
   if (open) await openChat(page, provider, runtime.settings);
   await ensureReady(page, provider, runtime);
+  if (open) await selectModel(page, provider, runtime);
   const repliesBefore = await countReplies(page, runtime.selectors);
   await sendPrompt(page, provider, runtime, prompt);
   return streamReply(page, provider, runtime, repliesBefore, options);

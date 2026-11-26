@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout } from '../src/errors.js';
+import { AdapterError, NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout } from '../src/errors.js';
 import { runChat, runTurn, type ChatRuntime } from '../src/browser/web-ai.js';
 import { writeArtifacts } from '../src/browser/debug.js';
 import { findBrowser } from '../src/browser/browser.js';
@@ -30,6 +30,8 @@ const selectors = (overrides: Partial<ProviderSelectors> = {}): ProviderSelector
   loggedIn: ['#app'],
   humanChallenge: ['#challenge'],
   errorBanner: ['#error'],
+  modelOpen: [],
+  model: [],
   ...overrides,
 });
 
@@ -103,6 +105,30 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
       });
       assert.match(answer, /```js\nconst x = 1;\n```/);
       assert.equal(deltas.join(''), answer);
+      await page.close();
+    }
+
+    // Optional model picker: the configured option is selected before sending.
+    {
+      const page = await context.newPage();
+      const picker = { modelOpen: ['#models-button'], model: ['#models .option'] };
+      await runChat(
+        page,
+        mockProvider(`${base}/chat?mode=instant`, picker),
+        runtimeWith(picker, { model: 'Deep', settleMs: 200 }),
+        [{ role: 'user', content: 'hi' }],
+      );
+      assert.equal((await page.locator('#selected-model').innerText()).trim(), 'model:Deep');
+      await page.close();
+    }
+
+    // A configured model without selectors is a configuration error, not silence.
+    {
+      const page = await context.newPage();
+      await assert.rejects(
+        () => runChat(page, mockProvider(`${base}/chat?mode=instant`), runtimeWith({}, { model: 'Nope' }), [{ role: 'user', content: 'hi' }]),
+        (error: unknown) => error instanceof AdapterError && /model selectors/.test(error.message),
+      );
       await page.close();
     }
 

@@ -26,6 +26,8 @@ export type ProviderSettings = {
   pollMs: number;
   /** Recycle the browser after this many requests (0 disables). */
   maxRequestsPerBrowser: number;
+  /** Visible text of the model option to pick before each new chat. */
+  model?: string;
   selectors: ProviderSelectors;
 };
 

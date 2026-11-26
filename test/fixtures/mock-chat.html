@@ -7,6 +7,9 @@
 <div id="app">
   <div id="error" hidden></div>
   <div id="log"></div>
+  <button id="models-button">Model</button>
+  <div id="models" hidden><button class="option">Fast</button><button class="option">Deep</button></div>
+  <div id="selected-model"></div>
   <textarea id="composer"></textarea>
   <button id="send">Send</button>
   <button id="stop" hidden>Stop</button>
@@ -34,6 +37,17 @@
   if (mode === 'challenge') {
     document.getElementById('challenge').hidden = false;
   }
+
+  document.getElementById('models-button').addEventListener('click', function () {
+    var menu = document.getElementById('models');
+    menu.hidden = !menu.hidden;
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('#models .option'), function (option) {
+    option.addEventListener('click', function () {
+      document.getElementById('selected-model').textContent = 'model:' + option.textContent;
+      document.getElementById('models').hidden = true;
+    });
+  });
 
   send.addEventListener('click', function () {
     var prompt = composer.value;

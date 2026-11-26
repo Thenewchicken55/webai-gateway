@@ -18,7 +18,9 @@ export type ProviderSelectorGroup =
   | 'loggedOut'
   | 'loggedIn'
   | 'humanChallenge'
-  | 'errorBanner';
+  | 'errorBanner'
+  | 'modelOpen'
+  | 'model';
 
 /**
  * Every group is a list of CSS alternatives (any match counts), which is what
@@ -63,6 +65,8 @@ const define = ({ selectors, ...provider }: ProviderInput): ProviderConfig => ({
     loggedIn: [],
     humanChallenge: GENERIC_CHALLENGE_SELECTORS,
     errorBanner: ['[role="alert"]'],
+    modelOpen: [],
+    model: [],
     ...selectors,
   },
 });

@@ -144,16 +144,16 @@ Per-site settings and selector overrides go in `gateway.config.json` (git-ignore
 ```json
 {
   "sites": {
-    "claude": { "headless": false, "minDelayMs": 5000, "settleMs": 2500 },
+    "claude": { "headless": false, "minDelayMs": 5000, "settleMs": 2500, "model": "Sonnet 4.5" },
     "devin": { "enabled": false },
     "gemini": { "selectors": { "input": ["rich-textarea div.ql-editor[contenteditable=\"true\"]"] } }
   }
 }
 ```
 
-Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`.
+Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`, plus optional `modelOpen` (the picker button) and `model` (the options). Set `sites.<id>.model` to the option's visible text to choose a model before each new chat; that is per provider, so two configs can target different plans on the same site.
 
-`gateway.config.json` is re-read when its modification time changes, so edits apply on the next request without a restart. Every response carries an `x-request-id` (or echoes the one you send), and each request writes one JSON log line with `queue_ms`, `first_token_ms` and `ms` — never message content. Set `LOG_LEVEL=silent` to turn that off. `/debug/sites` also shows the last 20 results per provider.
+`gateway.config.json` is re-read when its modification time changes, so edits apply on the next request without a restart. Every response carries an `x-request-id` (or echoes the one you send), and each request writes one JSON log line with `queue_ms`, `first_token_ms` and `ms` — never message content. Set `LOG_LEVEL=silent` to turn that off. `/debug/sites` also shows the last 20 results per provider, and `/debug/conversations` lists the live conversation pages.
 
 ## CLI
 

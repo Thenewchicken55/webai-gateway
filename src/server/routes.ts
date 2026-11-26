@@ -5,10 +5,10 @@ import { z } from 'zod';
 import { config, providerConfig, refreshConfig } from '../config.js';
 import { BadRequest, GatewayError, SiteDisabled, UnsupportedFeature } from '../errors.js';
 import { logEvent, newRequestId } from '../log.js';
-import { conversationStats, sanitizeConversationId } from '../conversations.js';
+import { conversationStats, resetConversation, sanitizeConversationId, sweepConversations } from '../conversations.js';
 import { emulationInstruction, normalizeTools, parseToolReply } from '../tools.js';
 import { estimateTokens, type ChatMessage } from '../prompt.js';
-import { providers, resolveProvider, type ProviderId } from '../providers.js';
+import { providerIds, providers, resolveProvider, type ProviderConfig, type ProviderId } from '../providers.js';
 import { ProviderRunner } from '../runner.js';
 import { captureProvider, checkProvider, selectorReport } from '../browser/web-ai.js';
 import { isBrowserOpen, releaseProvider, sanitizeProfile } from '../browser/browser.js';
@@ -145,6 +145,7 @@ export function createApp() {
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => {
     refreshConfig();
+    sweepConversations();
     const requestId = (c.req.header('x-request-id') ?? '').trim().slice(0, 64) || newRequestId();
     c.set('requestId', requestId);
     const started = Date.now();
@@ -159,6 +160,17 @@ export function createApp() {
   for (const provider of Object.values(providers)) {
     if (providerConfig(provider.id).enabled) runners.set(provider.id, new ProviderRunner(provider));
   }
+
+  /** Respects hot-reloaded `enabled`, creating the runner on first use. */
+  const runnerFor = (provider: ProviderConfig): ProviderRunner | undefined => {
+    if (!providerConfig(provider.id).enabled) return undefined;
+    let runner = runners.get(provider.id);
+    if (!runner) {
+      runner = new ProviderRunner(provider);
+      runners.set(provider.id, runner);
+    }
+    return runner;
+  };
 
   const requireKey = async (c: Context, next: Next) => {
     if (!apiAuth(c.req.raw)) {
@@ -184,19 +196,19 @@ export function createApp() {
     } catch {
       throw new BadRequest(`unknown or disabled site \`${site}\``);
     }
-    const runner = runners.get(provider.id);
+    const runner = runnerFor(provider);
     if (!runner) throw new SiteDisabled(`${provider.label} is disabled in ${config.configFile}`, provider.id);
     return runner;
   };
 
   const isBusy = (runner: ProviderRunner) => runner.busy || runner.depth > 0;
 
-  app.get('/', (c) => c.json({ name: 'webai-gateway', status: 'ok', endpoints: ['/health', '/v1/models', '/v1/chat/completions', '/debug/sites'] }));
+  app.get('/', (c) => c.json({ name: 'webai-gateway', status: 'ok', endpoints: ['/health', '/v1/models', '/v1/chat/completions', '/debug/sites', '/debug/conversations'] }));
   app.get('/health', (c) => c.json({ status: 'ok', browser: 'persistent-playwright', authentication: config.apiKey ? 'required' : 'disabled' }));
   app.get('/healthz', (c) => c.json({ ok: true }));
   app.get('/v1/models', (c) => c.json({
     object: 'list',
-    data: [...runners.keys()].map((id) => ({ id, object: 'model', owned_by: 'webai-gateway' })),
+    data: providerIds.filter((id) => providerConfig(id).enabled).map((id) => ({ id, object: 'model', owned_by: 'webai-gateway' })),
   }));
 
   app.post('/v1/chat/completions', async (c) => {
@@ -204,7 +216,18 @@ export function createApp() {
     if (contentLength > config.maxBodyBytes) {
       return errorResponse(new BadRequest(`Request body exceeds ${config.maxBodyBytes} bytes`));
     }
-    const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
+    // Chunked requests have no content-length, so measure what actually arrived.
+    const raw = await c.req.text().catch(() => '');
+    if (Buffer.byteLength(raw, 'utf8') > config.maxBodyBytes) {
+      return errorResponse(new BadRequest(`Request body exceeds ${config.maxBodyBytes} bytes`));
+    }
+    let payload: unknown = null;
+    try {
+      payload = raw ? JSON.parse(raw) : null;
+    } catch {
+      payload = null;
+    }
+    const parsed = requestSchema.safeParse(payload);
     if (!parsed.success) return errorResponse(new BadRequest(parsed.error.message));
 
     const requestedTools = parsed.data.tools?.length ? parsed.data.tools : parsed.data.functions;
@@ -229,7 +252,7 @@ export function createApp() {
     } catch (error) {
       return errorResponse(new BadRequest(error instanceof Error ? error.message : 'Unsupported provider'));
     }
-    const runner = runners.get(provider.id);
+    const runner = runnerFor(provider);
     if (!runner) return errorResponse(new SiteDisabled(`${provider.label} is disabled in ${config.configFile}`, provider.id));
 
     const id = `chatcmpl-${randomUUID()}`;
@@ -238,6 +261,9 @@ export function createApp() {
     const emulatedTools = requestedTools?.length ? normalizeTools(requestedTools) : [];
     if (requestedTools?.length && emulatedTools.length === 0) {
       return errorResponse(new BadRequest('No usable tools: every tool needs function.name'));
+    }
+    if (emulatedTools.length && conversationId) {
+      return errorResponse(new UnsupportedFeature('Tool emulation needs a fresh chat per turn; omit x-conversation-id when sending tools.'));
     }
     const messages = normalizeMessages(parsed.data.messages);
     if (emulatedTools.length) messages.unshift({ role: 'system', content: emulationInstruction(emulatedTools) });
@@ -351,17 +377,27 @@ export function createApp() {
     if ('done' in first && first.error) return errorResponse(first.error, controller.signal.aborted);
 
     const encoder = new TextEncoder();
+    let clientGone = false;
     const body = new ReadableStream({
       async start(streamController) {
-        const send = (chunk: CompletionChunk | '[DONE]' | { error: OpenAIError['error'] }) => {
-          streamController.enqueue(encoder.encode(`data: ${chunk === '[DONE]' ? '[DONE]' : JSON.stringify(chunk)}\n\n`));
+        const send = (chunk: CompletionChunk | '[DONE]' | { error: OpenAIError['error'] }): boolean => {
+          if (clientGone) return false;
+          try {
+            streamController.enqueue(encoder.encode(`data: ${chunk === '[DONE]' ? '[DONE]' : JSON.stringify(chunk)}\n\n`));
+            return true;
+          } catch {
+            // The reader went away between the abort signal and this write.
+            clientGone = true;
+            controller.abort();
+            return false;
+          }
         };
-        send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] });
+        if (!send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })) return;
 
         let event: ChannelEvent = first;
         while (true) {
           if ('value' in event) {
-            send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { content: event.value }, finish_reason: null }] });
+            if (!send({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta: { content: event.value }, finish_reason: null }] })) return;
           } else if (event.error) {
             const mapped = event.error instanceof GatewayError ? event.error : undefined;
             send({
@@ -380,9 +416,14 @@ export function createApp() {
           event = await channel.take();
         }
         send('[DONE]');
-        streamController.close();
+        try {
+          streamController.close();
+        } catch {
+          /* already cancelled */
+        }
       },
       cancel() {
+        clientGone = true;
         controller.abort();
       },
     });
@@ -392,6 +433,19 @@ export function createApp() {
   });
 
   app.get('/debug/conversations', (c) => c.json(conversationStats()));
+
+  app.delete('/debug/conversations/:site/:id', async (c) => {
+    let provider;
+    try {
+      provider = resolveProvider(c.req.param('site'));
+    } catch {
+      throw new BadRequest(`unknown site \`${c.req.param('site')}\``);
+    }
+    const id = sanitizeConversationId(c.req.param('id'));
+    if (!id) throw new BadRequest('conversation id is empty after sanitizing');
+    const profileHeader = c.req.header('x-profile');
+    return c.json({ reset: await resetConversation(provider.id, id, profileHeader ? sanitizeProfile(profileHeader) : 'default') });
+  });
 
   app.get('/debug/sites', (c) => c.json(Object.fromEntries([...runners].map(([id, runner]) => [id, {
     queue_depth: runner.depth,

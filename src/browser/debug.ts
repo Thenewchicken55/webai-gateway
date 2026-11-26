@@ -62,8 +62,13 @@ export async function writeArtifacts(
 }
 
 /** Captures the provider's already-running page, if there is one. */
-export async function captureArtifacts(providerId: string, reason: string, selectorReport?: unknown): Promise<string | null> {
-  const page = await peekPage(providerId as ProviderId);
+export async function captureArtifacts(
+  providerId: string,
+  reason: string,
+  selectorReport?: unknown,
+  profile?: string,
+): Promise<string | null> {
+  const page = await peekPage(providerId as ProviderId, profile);
   if (!page) return null;
   return writeArtifacts(page, providerId, reason, selectorReport);
 }

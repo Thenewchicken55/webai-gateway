@@ -5,7 +5,7 @@ import { flattenMessages, type ChatMessage } from '../prompt.js';
 import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '../providers.js';
 import { captureArtifacts } from './debug.js';
 import { getPage, noteRequest, releaseBrowser, shouldRecycle } from './browser.js';
-import { conversationPage } from '../conversations.js';
+import { conversationPage, resetConversation } from '../conversations.js';
 import { extractMarkdownLast } from './markdown.js';
 
 export type CompletionOptions = {
@@ -232,7 +232,10 @@ async function selectModel(page: Page, provider: ProviderConfig, runtime: ChatRu
     throw new AdapterError(`${provider.label}: model "${wanted}" is configured but no model selectors exist`, provider.id);
   }
   const option = page.locator(optionsSelector).filter({ hasText: wanted }).first();
-  if ((await option.count()) === 0) {
+  try {
+    // Menus often animate, so wait for the option instead of counting now.
+    await option.waitFor({ state: 'visible', timeout: settings.readyTimeoutMs });
+  } catch {
     throw new AdapterError(
       `${provider.label}: model "${wanted}" was not offered by the page; update selectors.model or sites.${provider.id}.model`,
       provider.id,
@@ -396,14 +399,20 @@ export async function completeWithProvider(provider: ProviderConfig, messages: C
     const page = await getPage(provider.id, options.profile);
     return await runChat(page, provider, runtimeFor(provider), messages, options);
   } catch (error) {
-    if (error instanceof Cancelled) throw error;
+    if (error instanceof Cancelled) {
+      if (options.conversationId) await resetConversation(provider.id, options.conversationId, options.profile);
+      throw error;
+    }
     if (error instanceof GatewayError) {
-      const artifacts = await captureArtifacts(provider.id, error.code);
+      // Capture before resetting: reset closes the page the artifacts come from.
+      const artifacts = await captureArtifacts(provider.id, error.code, undefined, options.profile);
+      if (options.conversationId) await resetConversation(provider.id, options.conversationId, options.profile);
       if (artifacts) error.message = `${error.message} [debug artifacts: ${artifacts}]`;
       throw error;
     }
-    const artifacts = await captureArtifacts(provider.id, 'unexpected');
-    await releaseBrowser(provider.id);
+    const artifacts = await captureArtifacts(provider.id, 'unexpected', undefined, options.profile);
+    if (options.conversationId) await resetConversation(provider.id, options.conversationId, options.profile);
+    await releaseBrowser(provider.id, options.profile);
     const detail = error instanceof Error ? `${error.name}: ${error.message.slice(0, 200)}` : String(error);
     throw new AdapterError(
       `${provider.label}: unexpected failure (${detail})${artifacts ? ` [debug artifacts: ${artifacts}]` : ''}`,

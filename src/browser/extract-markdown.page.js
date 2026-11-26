@@ -56,7 +56,8 @@ return elements.map((root) => {
       }
       return '\n\n' + rows.join('\n') + '\n\n';
     }
-    if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article' || tag === 'hr') return '\n\n' + inline(element, pre).trim() + '\n\n';
+    if (tag === 'hr') return '\n\n---\n\n';
+    if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article') return '\n\n' + inline(element, pre).trim() + '\n\n';
     if (tag === 'span' && element.classList.contains('capitalize')) return '';
     return inline(element, pre);
   };

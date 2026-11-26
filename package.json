@@ -1,6 +1,6 @@
 {
   "name": "webai-gateway",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "A local OpenAI-compatible gateway that drives multiple AI web interfaces.",
   "type": "module",

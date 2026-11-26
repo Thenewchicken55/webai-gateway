@@ -84,7 +84,7 @@ devin
 - **Root URL:** `/` returns service information; use `/health` (or `/healthz`) for a health check and `/v1/models` for model discovery.
 - **Connection refused:** confirm `bun start` is still running and that OpenCode uses port `8787`.
 - **401:** match OpenCode's API key with the server's `API_KEY`.
-- **400 `unsupported_feature`:** OpenCode sent `tools`/`functions`; chat web UIs have no function calling, so use its text or whole-file edit mode.
+- **400 `unsupported_feature`:** OpenCode sent `tools`/`functions`; chat web UIs have no function calling, so use its text or whole-file edit mode, or set `TOOL_EMULATION=true` (one non-streaming emulated tool turn).
 - **503 `needs_login`:** run `bun run login <provider>`.
 - **503 `needs_human`:** solve the captcha/Cloudflare challenge in a headed login window.
 - **429 `rate_limited`:** the site itself is limiting you; wait and retry later.

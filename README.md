@@ -83,11 +83,11 @@ console.log(result.choices[0].message.content);
 - Requests to **different providers** can run in parallel because each has its own browser.
 - Each request opens a fresh chat by default, with the whole `messages` array flattened into one prompt. Aider's system instructions are preserved when long conversations are trimmed to `COMPOSER_MAX_CHARS`.
 - Add `x-profile: <name>` to address a second signed-in account: `bun run login claude work` signs it in, its data lives in `playwright-profile/claude@work`, and requests without the header keep using the default profile. Queues stay per provider, so profiles share its minimum delay and rate limit.
-- Send `x-conversation-id: <id>` (or `conversation_id` in the body) to reuse one chat page instead: the first turn sends the flattened history and later turns send only the newest user message, letting the web UI keep its own transcript. Idle conversations close after `CONVERSATION_TTL_MS`, and at most `MAX_CONVERSATIONS` are kept (LRU).
+- Send `x-conversation-id: <id>` (or `conversation_id` in the body) to reuse one chat page instead: the first turn sends the flattened history and later turns send only the newest user message, letting the web UI keep its own transcript. Idle conversations close after `CONVERSATION_TTL_MS`, at most `MAX_CONVERSATIONS` are kept (LRU), and a failed turn drops its page so the next turn starts fresh with the full history. `DELETE /debug/conversations/<provider>/<id>` resets one explicitly.
 - Replies are the DOM converted to light markdown (code fences, lists, bold, links), not just visible text.
 - `usage` is a chars/4 estimate; web UIs report none.
 - `temperature`, `max_tokens` and images are ignored (images become a placeholder).
-- Tool/function calling is off by default: a request with `tools` or `functions` is rejected with `400 unsupported_feature`. With `TOOL_EMULATION=true` the gateway adds the tool definitions to the prompt, accepts one JSON-encoded tool call in a **non-streaming** reply, and returns it as OpenAI `tool_calls` (`finish_reason: "tool_calls"`). This is prompt-based best effort, not a real function API; streaming with tools stays rejected.
+- Tool/function calling is off by default: a request with `tools` or `functions` is rejected with `400 unsupported_feature`. With `TOOL_EMULATION=true` the gateway adds the tool definitions to the prompt, accepts one JSON-encoded tool call in a **non-streaming** reply, and returns it as OpenAI `tool_calls` (`finish_reason: "tool_calls"`). This is prompt-based best effort, not a real function API; streaming with tools stays rejected, and it needs a fresh chat per turn (omit `x-conversation-id`).
 - Queue-full and rate-limit responses (429) include `Retry-After`.
 
 ## Errors
@@ -160,12 +160,14 @@ Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `lo
 ## CLI
 
 ```bash
-bun start                     # serve on 127.0.0.1:8787
-bun run login copilot         # plain Chrome window on that provider's profile
-bun run check [provider...]   # login/status probe, exit 1 if any provider is not ok
-bun run doctor claude         # status + per-selector match report + screenshot/DOM artifacts
-bun run models                # list model ids
-bun run keygen                # write an API key file (mode 600)
+bun start                          # serve on 127.0.0.1:8787
+bun run login copilot              # plain Chrome window on the default profile
+bun run login copilot work         # sign in a second account, used with x-profile: work
+bun run check [provider...]        # login/status probe, exit 1 if any provider is not ok
+bun run doctor claude              # status + per-selector report + screenshot/DOM artifacts
+bun run models                     # list model ids
+bun run keygen                     # write an API key file (mode 600)
+bun run gateway --version          # print the version (also --help)
 ```
 
 ## Debugging when a site changes
@@ -179,7 +181,9 @@ curl http://127.0.0.1:8787/debug/sites
 curl -X POST http://127.0.0.1:8787/debug/claude/check
 curl http://127.0.0.1:8787/debug/claude/selectors
 curl -X POST http://127.0.0.1:8787/debug/claude/capture
-curl -X POST http://127.0.0.1:8787/debug/claude/release   # free the profile before `login`
+curl -X POST http://127.0.0.1:8787/debug/claude/release   # free every account of the provider
+curl http://127.0.0.1:8787/debug/conversations             # live conversation pages
+curl -X DELETE http://127.0.0.1:8787/debug/conversations/claude/demo-1
 ```
 
 Debug output can contain your conversations and account details; it stays local and is git-ignored.
@@ -187,11 +191,11 @@ Debug output can contain your conversations and account details; it stays local 
 ## Development
 
 ```bash
-bun run typecheck
-bun test
+bun run typecheck   # checks src and test
+bun run test        # LOG_LEVEL=silent, generous browser timeout
 ```
 
-Tests cover provider resolution and selector groups, prompt trimming, the per-site queue (serialization, minimum delay, queue-full, failure recovery), route validation and the error taxonomy. Mock-page tests drive the real adapter against a local fixture in headless Chromium (streaming, markdown rewrite, login wall, captcha, site limit, timeout, debug artifacts); they skip when no browser is available. Live logins are still not automated.
+Tests cover provider resolution and selector groups, prompt trimming, the per-site queue (serialization, minimum delay, queue-full, failure recovery), route validation, error taxonomy, conversation-id sanitizing, profile separation and tool-emulation parsing. Mock-page tests drive the real adapter against a local fixture in headless Chromium (streaming, markdown rewrite, model picker, conversation turns, login wall, captcha, site limit, timeout, debug artifacts); they skip when no browser is available. Live logins are still not automated.
 
 ## Deprecated code
 

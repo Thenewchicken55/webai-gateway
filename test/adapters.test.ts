@@ -10,6 +10,14 @@ import { writeArtifacts } from '../src/browser/debug.js';
 import { findBrowser } from '../src/browser/browser.js';
 import type { ProviderConfig, ProviderSelectors } from '../src/providers.js';
 
+declare const Bun: {
+  serve(options: {
+    hostname: string;
+    port: number;
+    fetch: (request: Request) => Response | Promise<Response>;
+  }): { port: number; stop(force?: boolean): void };
+};
+
 const fixture = readFileSync(new URL('./fixtures/mock-chat.html', import.meta.url), 'utf8');
 
 const browserPath = (() => {
@@ -46,22 +54,20 @@ const mockProvider = (url: string, overrides: Partial<ProviderSelectors> = {}): 
 
 const runtimeWith = (overrides: Partial<ProviderSelectors> = {}, settings: Partial<ChatRuntime['settings']> = {}): ChatRuntime => {
   const effective = selectors(overrides);
-  return {
+  const base: ChatRuntime['settings'] = {
+    enabled: true,
+    headless: true,
+    minDelayMs: 0,
+    maxQueue: 8,
+    readyTimeoutMs: 3_000,
+    firstTokenTimeoutMs: 2_000,
+    maxResponseMs: 10_000,
+    settleMs: 250,
+    pollMs: 40,
+    maxRequestsPerBrowser: 100,
     selectors: effective,
-    settings: {
-      enabled: true,
-      headless: true,
-      minDelayMs: 0,
-      maxQueue: 8,
-      readyTimeoutMs: 3_000,
-      firstTokenTimeoutMs: 2_000,
-      maxResponseMs: 10_000,
-      settleMs: 250,
-      pollMs: 40,
-      selectors: effective,
-      ...settings,
-    },
   };
+  return { selectors: effective, settings: { ...base, ...settings } };
 };
 
 const startServer = () => Bun.serve({

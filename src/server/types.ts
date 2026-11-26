@@ -1,14 +1,3 @@
-export type ChatRole = 'system' | 'user' | 'assistant';
-export type ChatMessage = { role: ChatRole; content: string };
-
-export type ChatCompletionRequest = {
-  model: string;
-  messages: ChatMessage[];
-  stream?: boolean;
-  temperature?: number;
-  max_tokens?: number;
-};
-
 export type CompletionChunk = {
   id: string;
   object: 'chat.completion.chunk';

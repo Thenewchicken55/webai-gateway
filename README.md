@@ -82,6 +82,7 @@ console.log(result.choices[0].message.content);
 - Requests to the **same provider** are queued FIFO and run one at a time; a per-site minimum delay (default 5 s) separates them.
 - Requests to **different providers** can run in parallel because each has its own browser.
 - Each request opens a fresh chat by default, with the whole `messages` array flattened into one prompt. Aider's system instructions are preserved when long conversations are trimmed to `COMPOSER_MAX_CHARS`.
+- Add `x-profile: <name>` to address a second signed-in account: `bun run login claude work` signs it in, its data lives in `playwright-profile/claude@work`, and requests without the header keep using the default profile. Queues stay per provider, so profiles share its minimum delay and rate limit.
 - Send `x-conversation-id: <id>` (or `conversation_id` in the body) to reuse one chat page instead: the first turn sends the flattened history and later turns send only the newest user message, letting the web UI keep its own transcript. Idle conversations close after `CONVERSATION_TTL_MS`, and at most `MAX_CONVERSATIONS` are kept (LRU).
 - Replies are the DOM converted to light markdown (code fences, lists, bold, links), not just visible text.
 - `usage` is a chars/4 estimate; web UIs report none.
@@ -120,7 +121,7 @@ Environment (defaults shown). Copy [`.env.example`](.env.example) to `.env` and 
 HOST=127.0.0.1
 PORT=8787
 HEADLESS=false
-PROFILE_DIR=./playwright-profile     # one subdirectory per provider
+PROFILE_DIR=./playwright-profile     # one subdirectory per provider and profile
 BROWSER_EXECUTABLE_PATH=/path/to/chrome
 API_KEY=change-me                    # auth stays off when unset
 API_KEY_FILE=./config/api_key        # optional key file, mode 600

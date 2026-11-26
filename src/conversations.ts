@@ -49,9 +49,9 @@ export function sweepConversations(now = Date.now()): void {
  * flattened history; otherwise only the newest user message is sent and the
  * web UI keeps its own transcript.
  */
-export async function conversationPage(providerId: ProviderId, conversationId: string): Promise<{ page: Page; fresh: boolean }> {
+export async function conversationPage(providerId: ProviderId, conversationId: string, profile = 'default'): Promise<{ page: Page; fresh: boolean }> {
   sweepConversations();
-  const key = conversationKey(providerId, conversationId);
+  const key = conversationKey(providerId, conversationId, profile);
   const existing = sessions.get(key);
   if (existing && !existing.page.isClosed()) {
     existing.lastUsed = Date.now();
@@ -59,7 +59,7 @@ export async function conversationPage(providerId: ProviderId, conversationId: s
   }
   if (existing) evict(key);
 
-  const page = await newPage(providerId);
+  const page = await newPage(providerId, profile);
   reservePage(page);
   page.on('close', () => {
     if (sessions.get(key)?.page !== page) return;
@@ -70,8 +70,8 @@ export async function conversationPage(providerId: ProviderId, conversationId: s
   return { page, fresh: true };
 }
 
-export async function resetConversation(providerId: ProviderId, conversationId: string): Promise<boolean> {
-  const key = conversationKey(providerId, conversationId);
+export async function resetConversation(providerId: ProviderId, conversationId: string, profile = 'default'): Promise<boolean> {
+  const key = conversationKey(providerId, conversationId, profile);
   if (!sessions.has(key)) return false;
   evict(key);
   return true;

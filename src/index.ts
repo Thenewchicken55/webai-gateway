@@ -21,7 +21,7 @@ const usage = `webai-gateway ${version}
 
 Usage:
   bun start                      start the OpenAI-compatible API (default)
-  bun run login <provider>       open a headed browser to sign in
+  bun run login <provider> [profile]  open a headed browser to sign in
   bun run check [provider...]    report login/challenge state
   bun run doctor <provider>      status, selector report and artifacts
   bun run models                 list provider ids
@@ -82,7 +82,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
   });
 } else if (command === 'login') {
   try {
-    await login(args[0] ?? 'copilot');
+    await login(args[0] ?? 'copilot', args[1] ?? 'default');
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }

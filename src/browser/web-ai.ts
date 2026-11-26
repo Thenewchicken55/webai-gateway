@@ -8,7 +8,13 @@ import { getPage, noteRequest, releaseBrowser, shouldRecycle } from './browser.j
 import { conversationPage } from '../conversations.js';
 import { extractMarkdownLast } from './markdown.js';
 
-export type CompletionOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void; conversationId?: string };
+export type CompletionOptions = {
+  signal?: AbortSignal;
+  onDelta?: (delta: string) => void;
+  conversationId?: string;
+  /** Account profile selected with `x-profile` (default keeps the old layout). */
+  profile?: string;
+};
 
 /** Everything the adapter needs for one provider, injectable for tests. */
 export type ChatRuntime = { settings: ProviderSettings; selectors: ProviderSelectors };
@@ -379,15 +385,15 @@ export function lastUserContent(messages: ChatMessage[]): string {
 }
 
 export async function completeWithProvider(provider: ProviderConfig, messages: ChatMessage[], options: CompletionOptions = {}): Promise<string> {
-  noteRequest(provider.id);
+  noteRequest(provider.id, options.profile);
   try {
     if (options.signal?.aborted) throw abortError();
     if (options.conversationId) {
-      const { page, fresh } = await conversationPage(provider.id, options.conversationId);
+      const { page, fresh } = await conversationPage(provider.id, options.conversationId, options.profile);
       const prompt = fresh ? flattenMessages(messages) : lastUserContent(messages);
       return await runTurn(page, provider, runtimeFor(provider), prompt, options, fresh);
     }
-    const page = await getPage(provider.id);
+    const page = await getPage(provider.id, options.profile);
     return await runChat(page, provider, runtimeFor(provider), messages, options);
   } catch (error) {
     if (error instanceof Cancelled) throw error;
@@ -404,7 +410,7 @@ export async function completeWithProvider(provider: ProviderConfig, messages: C
       provider.id,
     );
   } finally {
-    if (shouldRecycle(provider.id)) await releaseBrowser(provider.id);
+    if (shouldRecycle(provider.id, options.profile)) await releaseBrowser(provider.id, options.profile);
   }
 }
 

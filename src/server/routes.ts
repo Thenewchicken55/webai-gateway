@@ -10,7 +10,7 @@ import { estimateTokens, type ChatMessage } from '../prompt.js';
 import { providers, resolveProvider, type ProviderId } from '../providers.js';
 import { ProviderRunner } from '../runner.js';
 import { captureProvider, checkProvider, selectorReport } from '../browser/web-ai.js';
-import { isBrowserOpen, releaseBrowser } from '../browser/browser.js';
+import { isBrowserOpen, releaseProvider, sanitizeProfile } from '../browser/browser.js';
 import type { CompletionChunk, OpenAIError } from './types.js';
 
 const contentPartSchema = z.object({ type: z.string().optional(), text: z.string().optional() }).passthrough();
@@ -215,6 +215,8 @@ export function createApp() {
 
     const { model, stream } = parsed.data;
     const conversationId = sanitizeConversationId(parsed.data.conversation_id ?? c.req.header('x-conversation-id') ?? undefined);
+    const profileHeader = c.req.header('x-profile');
+    const profile = profileHeader ? sanitizeProfile(profileHeader) : undefined;
     const messages = normalizeMessages(parsed.data.messages);
     let provider;
     try {
@@ -250,6 +252,7 @@ export function createApp() {
         model,
         stream,
         conversation: conversationId ?? null,
+        profile: profile ?? 'default',
         queue_ms: startedAt ? startedAt - queuedAt : null,
         first_token_ms: startedAt && firstTokenAt ? firstTokenAt - startedAt : null,
         ms: startedAt ? Date.now() - startedAt : null,
@@ -266,6 +269,7 @@ export function createApp() {
           signal: controller.signal,
           onStart: startTimer,
           ...(conversationId ? { conversationId } : {}),
+          ...(profile ? { profile } : {}),
         });
       } catch (error) {
         stopTimer();
@@ -291,6 +295,7 @@ export function createApp() {
         signal: controller.signal,
         onStart: startTimer,
         ...(conversationId ? { conversationId } : {}),
+        ...(profile ? { profile } : {}),
         onDelta: (delta) => {
           firstTokenAt ??= Date.now();
           channel.push(delta);
@@ -392,7 +397,7 @@ export function createApp() {
   app.post('/debug/:site/release', async (c) => {
     const runner = runnerForSite(c.req.param('site'));
     if (isBusy(runner)) throw new BadRequest(`${runner.provider.id}: site is busy; try again when idle`);
-    await releaseBrowser(runner.provider.id);
+    await releaseProvider(runner.provider.id);
     return c.json({ released: runner.provider.id });
   });
 

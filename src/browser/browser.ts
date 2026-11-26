@@ -6,16 +6,30 @@ import { config, providerConfig } from '../config.js';
 import { resolveProvider, type ProviderId } from '../providers.js';
 
 /**
- * One persistent profile per provider (profiles were previously shared). This
- * keeps accounts isolated, allows per-site headless overrides, and lets two
- * providers run at the same time.
+ * One persistent profile per provider and account (profiles used to be shared).
+ * Profiles keep accounts isolated, allow per-site headless overrides, and let
+ * two providers (or two accounts) run at the same time.
  */
-const contexts = new Map<ProviderId, Promise<BrowserContext>>();
-const requestCounts = new Map<ProviderId, number>();
+const contexts = new Map<string, Promise<BrowserContext>>();
+const requestCounts = new Map<string, number>();
 /** Guards the close listener: a deliberate release must not clear a newer context. */
-const epochs = new Map<ProviderId, number>();
+const epochs = new Map<string, number>();
 /** Pages owned by conversations; the shared page must never navigate them away. */
 const reservedPages = new Set<Page>();
+
+/** `x-profile` values are client input, so keep only safe characters. */
+export function sanitizeProfile(value?: string): string {
+  const cleaned = value?.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+  return cleaned || 'default';
+}
+
+const contextKey = (id: ProviderId, profile = 'default') => `${id}::${sanitizeProfile(profile)}`;
+
+/** Directory name inside PROFILE_DIR; `default` keeps the historical layout. */
+export function profileDirName(id: ProviderId, profile = 'default'): string {
+  const name = sanitizeProfile(profile);
+  return name === 'default' ? id : `${id}@${name}`;
+}
 
 export function findBrowser(): string | undefined {
   if (config.executablePath) {
@@ -39,8 +53,8 @@ export function findBrowser(): string | undefined {
   return candidates.find((candidate) => existsSync(candidate));
 }
 
-export function providerProfileDir(id: ProviderId): string {
-  const dir = path.join(config.profileDir, id);
+export function providerProfileDir(id: ProviderId, profile = 'default'): string {
+  const dir = path.join(config.profileDir, profileDirName(id, profile));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     chmodSync(config.profileDir, 0o700);
@@ -51,10 +65,11 @@ export function providerProfileDir(id: ProviderId): string {
   return dir;
 }
 
-async function launch(id: ProviderId, epoch: number): Promise<BrowserContext> {
+async function launch(id: ProviderId, profile: string, epoch: number): Promise<BrowserContext> {
+  const key = contextKey(id, profile);
   const executablePath = findBrowser();
   try {
-    const context = await chromium.launchPersistentContext(providerProfileDir(id), {
+    const context = await chromium.launchPersistentContext(providerProfileDir(id, profile), {
       headless: providerConfig(id).headless,
       ...(executablePath ? { executablePath } : {}),
       viewport: { width: 1280, height: 900 },
@@ -62,9 +77,9 @@ async function launch(id: ProviderId, epoch: number): Promise<BrowserContext> {
     // A crash closes the context without our asking; forget it so the next
     // request relaunches instead of reusing a dead browser.
     context.on('close', () => {
-      if (epochs.get(id) !== epoch) return;
-      contexts.delete(id);
-      requestCounts.delete(id);
+      if (epochs.get(key) !== epoch) return;
+      contexts.delete(key);
+      requestCounts.delete(key);
     });
     return context;
   } catch (error) {
@@ -73,18 +88,19 @@ async function launch(id: ProviderId, epoch: number): Promise<BrowserContext> {
   }
 }
 
-export function getContext(id: ProviderId): Promise<BrowserContext> {
-  let promise = contexts.get(id);
+export function getContext(id: ProviderId, profile = 'default'): Promise<BrowserContext> {
+  const key = contextKey(id, profile);
+  let promise = contexts.get(key);
   if (!promise) {
-    const epoch = (epochs.get(id) ?? 0) + 1;
-    epochs.set(id, epoch);
-    requestCounts.set(id, 0);
-    promise = launch(id, epoch);
-    contexts.set(id, promise);
+    const epoch = (epochs.get(key) ?? 0) + 1;
+    epochs.set(key, epoch);
+    requestCounts.set(key, 0);
+    promise = launch(id, profile, epoch);
+    contexts.set(key, promise);
     promise.catch(() => {
-      if (epochs.get(id) === epoch) {
-        contexts.delete(id);
-        requestCounts.delete(id);
+      if (epochs.get(key) === epoch) {
+        contexts.delete(key);
+        requestCounts.delete(key);
       }
     });
   }
@@ -92,18 +108,23 @@ export function getContext(id: ProviderId): Promise<BrowserContext> {
 }
 
 /** Counts a request served by this profile (used for periodic recycling). */
-export function noteRequest(id: ProviderId): number {
-  const count = (requestCounts.get(id) ?? 0) + 1;
-  requestCounts.set(id, count);
+export function noteRequest(id: ProviderId, profile = 'default'): number {
+  const key = contextKey(id, profile);
+  const count = (requestCounts.get(key) ?? 0) + 1;
+  requestCounts.set(key, count);
   return count;
 }
 
-export function shouldRecycle(id: ProviderId, limit = providerConfig(id).maxRequestsPerBrowser): boolean {
-  return limit > 0 && (requestCounts.get(id) ?? 0) >= limit;
+export function shouldRecycle(
+  id: ProviderId,
+  profile = 'default',
+  limit = providerConfig(id).maxRequestsPerBrowser,
+): boolean {
+  return limit > 0 && (requestCounts.get(contextKey(id, profile)) ?? 0) >= limit;
 }
 
-export async function getPage(id: ProviderId): Promise<Page> {
-  const context = await getContext(id);
+export async function getPage(id: ProviderId, profile = 'default'): Promise<Page> {
+  const context = await getContext(id, profile);
   const pages = context.pages().filter((page) => !page.isClosed() && !reservedPages.has(page));
   const page = pages[0] ?? await context.newPage();
   for (const extra of pages.slice(1)) await extra.close().catch(() => undefined);
@@ -111,8 +132,8 @@ export async function getPage(id: ProviderId): Promise<Page> {
 }
 
 /** A fresh, unpinned tab (conversation affinity keeps it open across turns). */
-export async function newPage(id: ProviderId): Promise<Page> {
-  const context = await getContext(id);
+export async function newPage(id: ProviderId, profile = 'default'): Promise<Page> {
+  const context = await getContext(id, profile);
   return context.newPage();
 }
 
@@ -125,8 +146,8 @@ export function unreservePage(page: Page): void {
 }
 
 /** The page only if a browser is already running (used for failure artifacts). */
-export async function peekPage(id: ProviderId): Promise<Page | undefined> {
-  const promise = contexts.get(id);
+export async function peekPage(id: ProviderId, profile = 'default'): Promise<Page | undefined> {
+  const promise = contexts.get(contextKey(id, profile));
   if (!promise) return undefined;
   try {
     const context = await promise;
@@ -136,18 +157,17 @@ export async function peekPage(id: ProviderId): Promise<Page | undefined> {
   }
 }
 
-export function isBrowserOpen(id: ProviderId): boolean {
-  return contexts.has(id);
+export function isBrowserOpen(id: ProviderId, profile = 'default'): boolean {
+  return contexts.has(contextKey(id, profile));
 }
 
-/** Close one provider's browser so its profile is no longer locked (e.g. before `login`). */
-export async function releaseBrowser(id: ProviderId): Promise<void> {
-  const promise = contexts.get(id);
+async function releaseKey(key: string): Promise<void> {
+  const promise = contexts.get(key);
   if (!promise) return;
-  contexts.delete(id);
-  requestCounts.delete(id);
+  contexts.delete(key);
+  requestCounts.delete(key);
   // Bump the epoch so the context's own close listener ignores this release.
-  epochs.set(id, (epochs.get(id) ?? 0) + 1);
+  epochs.set(key, (epochs.get(key) ?? 0) + 1);
   try {
     const context = await promise;
     await context.close();
@@ -156,8 +176,19 @@ export async function releaseBrowser(id: ProviderId): Promise<void> {
   }
 }
 
+/** Close one account's browser so its profile is no longer locked. */
+export async function releaseBrowser(id: ProviderId, profile = 'default'): Promise<void> {
+  await releaseKey(contextKey(id, profile));
+}
+
+/** Close every account of a provider (used before `login` and debug release). */
+export async function releaseProvider(id: ProviderId): Promise<void> {
+  const prefix = `${id}::`;
+  await Promise.all([...contexts.keys()].filter((key) => key.startsWith(prefix)).map((key) => releaseKey(key)));
+}
+
 export async function closeAll(): Promise<void> {
-  await Promise.all([...contexts.keys()].map((id) => releaseBrowser(id)));
+  await Promise.all([...contexts.keys()].map((key) => releaseKey(key)));
 }
 
 const waitForEnter = () => new Promise<void>((resolve) => {
@@ -174,14 +205,18 @@ const waitForEnter = () => new Promise<void>((resolve) => {
  * Login opens the profile in a *plain* Chrome window without Playwright's
  * automation flags, which is what makes Microsoft/Google/Cloudflare sign-in
  * flows behave normally. The profile is then reused by Playwright.
+ *
+ * The optional second argument selects an account profile (`bun run login
+ * copilot work`), which requests then address with `x-profile: work`.
  */
-export async function login(providerName = 'copilot'): Promise<void> {
+export async function login(providerName = 'copilot', profileName = 'default'): Promise<void> {
   const provider = resolveProvider(providerName);
-  await releaseBrowser(provider.id);
-  const dir = providerProfileDir(provider.id);
+  const profile = sanitizeProfile(profileName);
+  await releaseBrowser(provider.id, profile);
+  const dir = providerProfileDir(provider.id, profile);
   const executable = findBrowser();
   console.log(`Opening ${provider.label} at ${provider.url}`);
-  console.log(`Profile: ${dir}`);
+  console.log(`Profile: ${dir}${profile === 'default' ? '' : ` (send x-profile: ${profile})`}`);
 
   if (executable) {
     console.log('Sign in there with your own account, complete any challenge, then CLOSE the window.');
@@ -214,5 +249,5 @@ export async function login(providerName = 'copilot'): Promise<void> {
     await context.close().catch(() => undefined);
   }
 
-  console.log(`Session saved for ${provider.label}. Verify with: bun run check ${provider.id}`);
+  console.log(`Session saved for ${provider.label} (${profile}). Verify with: bun run check ${provider.id}`);
 }

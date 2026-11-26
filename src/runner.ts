@@ -10,6 +10,7 @@ export type RunOptions = {
   onDelta?: (delta: string) => void;
   onStart?: () => void;
   conversationId?: string;
+  profile?: string;
 };
 
 export type RunRecord = { at: number; ok: boolean; ms: number; code?: string };

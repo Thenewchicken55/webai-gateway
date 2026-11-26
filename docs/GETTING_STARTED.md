@@ -102,6 +102,20 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 
 The first turn sends the whole flattened history; later turns send only the newest user message and the web UI keeps its own transcript. Idle pages are closed after `CONVERSATION_TTL_MS` and at most `MAX_CONVERSATIONS` are kept.
 
+### A second account
+
+Sign in another profile, then select it per request:
+
+```bash
+bun run login claude work
+curl http://127.0.0.1:8787/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -H 'x-profile: work' \
+  -d '{"model":"claude","messages":[{"role":"user","content":"Say hello."}]}'
+```
+
+Each profile has its own browser and cookie jar under `playwright-profile/<provider>@<profile>`; requests without `x-profile` keep using the default profile. The per-provider queue is shared, so both accounts obey the same minimum delay.
+
 ## Errors you will actually see
 
 | HTTP | code | what to do |

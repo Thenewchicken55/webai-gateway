@@ -1,0 +1,128 @@
+# Decisions
+
+Lightweight records of choices that are easy to undo accidentally. Each entry
+states the decision, why, and what it costs.
+
+## D1 — TypeScript gateway survives; the Python gateway is a snapshot
+
+The Python `webai-gateway` was copied to `deprecated/webai-gateway/` and the
+TypeScript project kept the name, providers and feature set. The Python tree is
+reference only; nothing imports it.
+
+**Why:** one maintained gateway, existing Copilot/M365 providers kept, Python's
+queues/errors/selectors ported. **Cost:** duplicated code in the repo; remove
+the snapshot when it stops being useful.
+
+## D2 — Bun is the runtime; scripts never rely on Node
+
+Scripts call `bun src/index.ts` and `bun node_modules/typescript/bin/tsc`
+directly. Homebrew Node on this machine is broken (simdjson mismatch); mise
+Node works but is not the chosen runtime.
+
+**Why:** reproducibility and no Node/Bun split. **Cost:** contributors need
+Bun; some ecosystem tools that shell out to `node` can hit the broken install.
+
+## D3 — Auth is opt-in and the default bind is localhost
+
+`API_KEY` or an explicit `API_KEY_FILE` enables bearer auth; otherwise requests
+are open on `127.0.0.1`. Placeholder API keys from clients keep working.
+
+**Why:** it is a local tool; forcing keys breaks existing client configs.
+**Cost:** `/debug/*` (including conversation ids) is open when no key is set.
+Never bind to `0.0.0.0` without setting a key.
+
+## D4 — Typed errors instead of generic failures
+
+Every failure maps to a status, code, type and optional site
+(`src/errors.ts`). Login walls, bot checks, limits, timeouts, selector drift and
+queue pressure are distinguishable.
+
+**Why:** clients and the operator need different reactions; silent retries hide
+account problems. **Cost:** new failure modes need a deliberate error choice.
+
+## D5 — No challenges, no stealth, no pooling, no evasion
+
+The gateway stops with `needs_human`/`needs_login` and tells the operator what
+to do. It does not solve captchas, spoof fingerprints, rotate accounts or retry
+around rate limits.
+
+**Why:** personal, honest use of your own accounts. **Cost:** some sites cannot
+be automated at all; that is accepted.
+
+## D6 — One persistent browser profile per provider and account
+
+Profiles live in `playwright-profile/<provider>` (default) or
+`<provider>@<profile>`; contexts are keyed `provider::profile`. Login opens a
+plain Chrome window on the same directory.
+
+**Why:** account isolation, per-site headless, parallel providers, multiple
+accounts. **Cost:** one-time re-login per provider; profiles share the
+per-provider queue.
+
+## D7 — Serialize per provider
+
+`ProviderRunner` runs one generation at a time per provider with `minDelayMs`,
+a `maxQueue` cap and `queue_full`. Profiles share the queue.
+
+**Why:** one chat UI cannot reliably process parallel prompts, and hammering a
+site is both impolite and counterproductive. **Cost:** throughput is one
+request per provider per delay; long generations block that site.
+
+## D8 — Fresh chat by default, conversation affinity by header
+
+Without `x-conversation-id`/`conversation_id`, every request opens a fresh chat
+and flattens the history under `COMPOSER_MAX_CHARS`, preserving system
+instructions. With an id, the first turn sends the full history and later turns
+send only the newest user message; failures reset the page.
+
+**Why:** web UIs do not accept an entire agentic payload reliably, and clients
+that resend history would otherwise duplicate it. **Cost:** page lifecycle,
+TTL/LRU and reset behavior; tool-role messages are not replayed.
+
+## D9 — Tool calling is rejected by default, emulated only on request
+
+`tools`/`functions` → `400 unsupported_feature` unless `TOOL_EMULATION=true`,
+which prepends a JSON instruction, accepts one non-streaming tool call and
+returns `tool_calls`.
+
+**Why:** there is no real tool API and silently returning prose misleads
+agents. **Cost:** emulation is prompt-based, one turn, without schema
+validation; streaming and conversation ids are rejected.
+
+## D10 — Markdown extraction runs in the page, compiled with `new Function`
+
+`extract-markdown.page.js` is read and compiled at module load; the probe and
+body-tail functions use the same trick.
+
+**Why:** Bun rewrites named functions to call `__name`, which does not exist in
+the page; semantic tags are needed for code fences, tables and lists.
+**Cost:** page code is a string file, not typechecked; keep it plain JS.
+
+## D11 — Config is env + hot-reloaded JSON overrides
+
+Env holds process-wide settings; `gateway.config.json` holds per-site settings
+and selector overrides, re-read when its mtime changes. Runners are created
+lazily so `enabled` changes take effect.
+
+**Why:** selector fixes should not require a restart. **Cost:** invalid JSON
+clears overrides for that request cycle; browser-level settings (headless) only
+apply on the next launch.
+
+## D12 — Logs are JSON without content; artifacts are local
+
+Every request logs ids, timings, status and codes; message text and cookies are
+never logged. Failures write screenshots/DOM/meta under `debug/`.
+
+**Why:** logs get shared; screenshots stay on the machine. **Cost:** debugging
+content requires the artifacts, which can contain conversation data (ignored and
+mode 700).
+
+## D13 — Mock-page tests instead of live accounts
+
+`test/fixtures/mock-chat.html` exercises the real adapter with deterministic
+modes; browser tests skip without a browser. Tooling: `node:test`,
+`assert/strict`, Biome, coverage script.
+
+**Why:** CI cannot sign in to ten providers, and timing bugs are reproducible
+with a controlled stream. **Cost:** real selectors remain unverified until a
+human runs them.

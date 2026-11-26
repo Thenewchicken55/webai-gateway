@@ -4,9 +4,13 @@ A local, unofficial OpenAI-compatible gateway that drives multiple AI web interf
 
 This is the merged successor to this project's TypeScript `copilot-gui-api` and the Python [`webai-gateway`](deprecated/README.md): the Python gateway's typed errors, per-site queues, selector overrides, challenge detection, debug endpoints and streaming behavior now live here. The Python tree is frozen and deprecated.
 
+## Documentation
+
+Start with [`docs/README.md`](docs/README.md) for the handoff pack: architecture, conventions, testing, known issues, TODOs and decision records. Task guides: [getting started](docs/GETTING_STARTED.md), [selector cookbook](docs/SELECTORS.md), [OpenCode](docs/OPENCODE.md).
+
 ## Requirements
 
-- Bun 1.3+ (Node.js 22+ is still required by the project)
+- Bun 1.3+ (scripts run through Bun; Node is not needed to run the gateway)
 - Accounts for whichever providers you want to use
 - Chrome, Chromium, Brave or Edge (Playwright's bundled Chromium is used as a fallback)
 

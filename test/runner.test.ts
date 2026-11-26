@@ -91,3 +91,60 @@ test('records recent results for /debug/sites', async () => {
   assert.equal(runner.recent[1].code, 'server_error');
   assert.ok(runner.recent[1].ms >= 0);
 });
+
+test('a completion submitted during an exclusive operation waits for it', async () => {
+  const events: string[] = [];
+  const runner = new ProviderRunner(
+    providers.copilot,
+    async () => {
+      events.push('completion');
+      return 'ok';
+    },
+    { minDelayMs: 0, maxQueue: 4 },
+  );
+  let release!: () => void;
+  const check = runner.exclusive(async () => {
+    events.push('check-start');
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    events.push('check-end');
+    return 'checked';
+  });
+  const completion = runner.run(user('a'));
+  await sleep(20);
+  assert.deepEqual(events, ['check-start']);
+  release();
+  assert.equal(await check, 'checked');
+  assert.equal(await completion, 'ok');
+  assert.deepEqual(events, ['check-start', 'check-end', 'completion']);
+  assert.equal(runner.recent.length, 1, 'exclusive operations are not recorded as requests');
+});
+
+test('an exclusive operation is refused while a completion runs or is queued', async () => {
+  const runner = new ProviderRunner(
+    providers.copilot,
+    async () => {
+      await sleep(30);
+      return 'ok';
+    },
+    { minDelayMs: 0, maxQueue: 4 },
+  );
+  const first = runner.run(user('a'));
+  assert.throws(() => runner.exclusive(async () => 'never'), /busy/);
+  assert.equal(await first, 'ok');
+  assert.equal(await runner.exclusive(async () => 'idle now'), 'idle now');
+});
+
+test('a failed exclusive operation frees the runner', async () => {
+  const runner = new ProviderRunner(providers.copilot, async () => 'ok', { minDelayMs: 0, maxQueue: 4 });
+  await assert.rejects(
+    runner.exclusive(async () => {
+      throw new Error('check failed');
+    }),
+    /check failed/,
+  );
+  assert.equal(runner.busy, false);
+  assert.equal(runner.depth, 0);
+  assert.equal(await runner.run(user('a')), 'ok');
+});

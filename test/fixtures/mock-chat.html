@@ -61,6 +61,12 @@
       banner.textContent = 'Usage limit reached, try again later.';
       return;
     }
+    if (mode === 'model') {
+      // Echoes the picked model so HTTP-level tests can see config reach the page.
+      add('assistant', document.getElementById('selected-model').textContent || 'model:none');
+      stop.hidden = true;
+      return;
+    }
     if (mode === 'instant') {
       add('assistant', 'Hello there, world!');
       stop.hidden = true;
@@ -75,6 +81,38 @@
           reply.innerHTML = 'partial<br><br><pre><code class="language-js">const x = 1;</code></pre>';
           stop.hidden = true;
         }, 60);
+      }, 30);
+      return;
+    }
+    if (mode === 'markup') {
+      // DOM-to-markdown output is not append-only: closing ** and ``` move as text grows.
+      // Steps are far apart so every poll loop sees each one.
+      var steps = [
+        '<p>Hello <strong>wor</strong></p>',
+        '<p>Hello <strong>world</strong></p><pre><code class="language-js">const x</code></pre>',
+        '<p>Hello <strong>world</strong></p><pre><code class="language-js">const x = 1;</code></pre>',
+      ];
+      var step = 0;
+      var markupTimer = setInterval(() => {
+        reply.innerHTML = steps[step];
+        step += 1;
+        if (step >= steps.length) {
+          clearInterval(markupTimer);
+          setTimeout(() => {
+            stop.hidden = true;
+          }, 300);
+        }
+      }, 600);
+      return;
+    }
+    if (mode === 'replace') {
+      // The site replaces an already-shown draft with a different answer.
+      setTimeout(() => {
+        reply.textContent = 'first draft';
+        setTimeout(() => {
+          reply.textContent = 'second answer';
+          stop.hidden = true;
+        }, 600);
       }, 30);
       return;
     }

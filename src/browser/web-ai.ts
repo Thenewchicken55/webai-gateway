@@ -8,6 +8,7 @@ import {
   NeedsLogin,
   RateLimited,
   ResponseTimeout,
+  StreamRewritten,
   abortError,
 } from '../errors.js';
 import { flattenMessages, type ChatMessage } from '../prompt.js';
@@ -15,7 +16,7 @@ import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '.
 import { captureArtifacts } from './debug.js';
 import { getPage, noteRequest, releaseBrowser, shouldRecycle } from './browser.js';
 import { conversationPage, resetConversation } from '../conversations.js';
-import { extractMarkdownLast } from './markdown.js';
+import { extractMarkdownLast, stableStreamPrefix } from './markdown.js';
 
 export type CompletionOptions = {
   signal?: AbortSignal;
@@ -288,9 +289,6 @@ async function limitMessage(page: Page, selectors: ProviderSelectors): Promise<s
   return match ? match[0] : null;
 }
 
-/** Extract the quote characters the SSE deltas rely on. */
-const prefixOf = (text: string, emitted: string) => (text.startsWith(emitted) ? text.slice(emitted.length) : '');
-
 /**
  * Watches the last assistant message grow and yields deltas as they appear.
  *
@@ -302,6 +300,11 @@ const prefixOf = (text: string, emitted: string) => (text.startsWith(emitted) ? 
  * The grace period starts when the button disappears, not when the text last
  * changed: the final render often lands a beat after the button goes, and
  * reading the reply in between used to truncate the last chunk.
+ *
+ * Deltas are append-only, but the page's markdown is not: closing markers move
+ * as text arrives. Only `stableStreamPrefix` of each snapshot is emitted, and if
+ * the final reply still does not continue what was streamed, the request fails
+ * with `StreamRewritten` instead of ending on a silently different answer.
  */
 async function streamReply(
   page: Page,
@@ -337,10 +340,10 @@ async function streamReply(
     if (text && text !== lastText) {
       lastText = text;
       lastChangeAt = Date.now();
-      const delta = text.length > emitted.length ? prefixOf(text, emitted) : '';
-      if (delta) {
-        options.onDelta?.(delta);
-        emitted = text;
+      const stable = options.onDelta ? stableStreamPrefix(text) : '';
+      if (stable.length > emitted.length && stable.startsWith(emitted)) {
+        options.onDelta?.(stable.slice(emitted.length));
+        emitted = stable;
       }
     }
 
@@ -377,8 +380,15 @@ async function streamReply(
     await sleep(settings.pollMs);
   }
 
-  // Text can be rewritten at the very end (markdown re-render); emit the tail.
-  const tail = lastText.length > emitted.length ? prefixOf(lastText, emitted) : '';
+  // The reply is final now: emit what was held back, or fail loudly if the page
+  // rewrote text that was already streamed (SSE cannot take it back).
+  if (!lastText.startsWith(emitted)) {
+    throw new StreamRewritten(
+      `${provider.label}: the page rewrote part of the reply after it was streamed, so the streamed text is wrong. Retry with "stream": false.`,
+      provider.id,
+    );
+  }
+  const tail = lastText.slice(emitted.length);
   if (tail) options.onDelta?.(tail);
   return lastText;
 }

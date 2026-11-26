@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
-import { extractMarkdownLast } from '../src/browser/markdown.js';
+import { extractMarkdownLast, stableStreamPrefix } from '../src/browser/markdown.js';
 import { findBrowser } from '../src/browser/browser.js';
 
 const browserPath = (() => {
@@ -43,5 +43,31 @@ test('reconstructs headings, lists, quotes, tables and fenced code', { skip: !br
     assert.ok(markdown.includes('```js\nconst x = 1;\n```'), markdown);
   } finally {
     await browser.close();
+  }
+});
+
+test('holds back a trailing span whose closing marker can still move', () => {
+  assert.equal(stableStreamPrefix('Hello there'), 'Hello there');
+  assert.equal(stableStreamPrefix('Hello **wor**'), 'Hello');
+  assert.equal(stableStreamPrefix('Hello **big wor**'), 'Hello **big');
+  assert.equal(stableStreamPrefix('**wor**'), '');
+  assert.equal(stableStreamPrefix('see [the fo](https://x.test)'), 'see [the');
+  assert.equal(stableStreamPrefix('```js\nconst x\n```'), '```js\nconst x');
+  assert.equal(stableStreamPrefix('| a | b |'), '| a | b');
+  assert.equal(stableStreamPrefix('Hello **world** and more'), 'Hello **world** and more');
+});
+
+test('every stable prefix is a prefix of the later snapshot', () => {
+  const snapshots = [
+    'Hello **wor**',
+    'Hello **world**',
+    'Hello **world**\n\n```js\nconst x\n```',
+    'Hello **world**\n\n```js\nconst x = 1;\n```',
+    'Hello **world**\n\n```js\nconst x = 1;\n```\n\nSee [do](https://d.test)',
+    'Hello **world**\n\n```js\nconst x = 1;\n```\n\nSee [docs](https://d.test) now.',
+  ];
+  for (let index = 0; index < snapshots.length - 1; index += 1) {
+    const stable = stableStreamPrefix(snapshots[index]);
+    assert.ok(snapshots[index + 1].startsWith(stable), `${JSON.stringify(stable)} vs ${snapshots[index + 1]}`);
   }
 });

@@ -198,7 +198,7 @@ bun run typecheck
 bun test
 ```
 
-The automated tests do not log into real services. Run live smoke tests manually after authentication because provider websites, selectors, regions and account entitlements change frequently.
+The automated tests do not log into real services. After signing in, run the live smoke test: `bun run smoke <provider>` (it starts the gateway if needed and prints a fix for each failed step). `bun run e2e:mock` runs the whole server against the local mock page with no account.
 
 ## Troubleshooting
 
@@ -207,4 +207,6 @@ The automated tests do not log into real services. Run live smoke tests manually
 - **`needs_human`:** Cloudflare or a captcha is challenging the session. Solve it in the login window; the gateway never bypasses it.
 - **Empty response or timeout:** run `bun run doctor <provider>`, inspect `debug/`, and update that provider's selectors (in `gateway.config.json` first, code second).
 - **401 response:** `API_KEY` is set; send `Authorization: Bearer <key>` or `x-api-key`.
+- **`Refusing to start: API_KEY_FILE=...`:** the key file you named is missing or empty. Run `bun run keygen`, fix the path, or unset `API_KEY_FILE` for no-auth local mode.
+- **`stream_rewritten` in a stream:** the site re-rendered text that was already streamed. Retry with `"stream": false` and report it with the `debug/` artifacts.
 - **Port already in use:** `PORT=8788 bun start`.

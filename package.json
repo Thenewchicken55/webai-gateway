@@ -22,8 +22,10 @@
     "typecheck": "bun node_modules/typescript/bin/tsc --noEmit",
     "test": "LOG_LEVEL=silent bun test --timeout 120000",
     "test:coverage": "LOG_LEVEL=silent bun test --coverage --timeout 120000",
-    "lint": "biome check src test",
-    "format": "biome check --write src test",
+    "e2e:mock": "bun scripts/e2e-mock.ts",
+    "smoke": "bun scripts/smoke.ts",
+    "lint": "biome check src test scripts",
+    "format": "biome check --write src test scripts",
     "install-browser": "bunx playwright install chromium"
   },
   "dependencies": {

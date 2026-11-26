@@ -90,7 +90,16 @@ has unit coverage but no stress test.
 ### Debug data is sensitive
 `debug/` may contain conversation text and account UI. It is local and
 git-ignored. `/debug/conversations` lists conversation ids; it is protected by
-the API key only when `API_KEY` is set (auth is opt-in, localhost by default).
+the API key only when `API_KEY` or `API_KEY_FILE` is set (auth is opt-in, localhost by default).
+
+### Streaming holds back the last formatted word
+While a reply ends in a markdown closing marker (`**`, `` ` ``, `)`, `|`, a code
+fence), its last word is held until plain text follows or the reply finishes.
+If a site replaces text that was already streamed (a draft swapped for a new
+answer, a late code-language label), the stream ends with `stream_rewritten`.
+
+- Workaround: `"stream": false` always returns the final page text.
+- Next step: watch live providers for `stream_rewritten` in logs.
 
 ### SSE errors arrive as data
 If a provider fails after headers are sent, the error is emitted as a final

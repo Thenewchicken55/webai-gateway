@@ -25,7 +25,10 @@ Bun; some ecosystem tools that shell out to `node` can hit the broken install.
 ## D3 — Auth is opt-in and the default bind is localhost
 
 `API_KEY` or an explicit `API_KEY_FILE` enables bearer auth; otherwise requests
-are open on `127.0.0.1`. Placeholder API keys from clients keep working.
+are open on `127.0.0.1`. Placeholder API keys from clients keep working. An
+explicit `API_KEY_FILE` that is missing or empty fails closed: `serve` refuses
+to start and `/v1`/`/debug` answer 503 `auth_misconfigured`, because the
+operator asked for auth.
 
 **Why:** it is a local tool; forcing keys breaks existing client configs.
 **Cost:** `/debug/*` (including conversation ids) is open when no key is set.
@@ -126,3 +129,28 @@ modes; browser tests skip without a browser. Tooling: `node:test`,
 **Why:** CI cannot sign in to ten providers, and timing bugs are reproducible
 with a controlled stream. **Cost:** real selectors remain unverified until a
 human runs them.
+
+## D14 — Stream only text that cannot move; fail loudly when it does
+
+SSE deltas are append-only, but markdown rebuilt from the DOM is not: closing
+`**`, backticks, link brackets and code fences move as text arrives. Each
+snapshot is cut back to `stableStreamPrefix` (the last word is held while the
+text ends in such a marker), and the held part is sent when the reply is
+final. If the page still rewrote already-sent text, the stream ends with a
+`stream_rewritten` error event instead of a silently different answer.
+
+**Why:** a wrong-but-complete-looking stream is worse than an error. **Cost:**
+the last formatted word arrives a little later; whole-answer replacement
+cannot be streamed and needs `"stream": false`.
+
+## D15 — Debug operations take the provider's queue slot
+
+`check`, `selectors`, `capture`, `release` and conversation reset run through
+`ProviderRunner.exclusive`, the same serial queue as completions. They refuse
+to start while a completion runs or waits, and completions sent while they run
+wait behind them.
+
+**Why:** they navigate or close the shared page; a busy flag alone let a
+completion start mid-check. **Cost:** a debug call during traffic gets
+`400 site is busy` and must be retried.
+

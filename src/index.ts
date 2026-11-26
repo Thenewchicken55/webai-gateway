@@ -46,6 +46,11 @@ if (command === 'version' || command === '--version' || command === '-v') {
 } else if (command === 'help' || command === '--help' || command === '-h') {
   console.log(usage);
 } else if (command === 'serve') {
+  if (config.auth.mode === 'misconfigured') {
+    // Auth was asked for; starting without it would expose /v1 and /debug.
+    fail(`Refusing to start: ${config.auth.reason}`);
+    process.exit(1);
+  }
   let browserPath: string | undefined;
   try {
     browserPath = findBrowser();
@@ -59,9 +64,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
     console.log(`webai-gateway ${version} listening on http://${info.address}:${info.port}`);
     console.log(`models: ${enabledProviderIds().join(', ')}`);
     console.log(`browser: ${browserPath ?? "Playwright's bundled Chromium"}`);
-    console.log(
-      `profiles: ${config.profileDir}  debug: ${config.debugDir}  auth: ${config.apiKey ? 'required' : 'disabled'}`,
-    );
+    console.log(`profiles: ${config.profileDir}  debug: ${config.debugDir}  auth: ${config.auth.mode}`);
   });
 
   server.on('error', (error: Error) => {

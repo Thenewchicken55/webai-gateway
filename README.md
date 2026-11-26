@@ -107,12 +107,14 @@ Errors are OpenAI-shaped and typed, so a login wall is not mistaken for a stale 
 | 400 | `invalid_request` | bad body, unknown model |
 | 400 | `unsupported_feature` | `tools`/`functions` sent; this gateway has no function calling |
 | 401 | `invalid_api_key` | wrong/missing bearer when `API_KEY` is set |
+| 503 | `auth_misconfigured` | `API_KEY_FILE` is set but missing or empty; `/v1` and `/debug` stay closed (`bun start` refuses to start) |
 | 429 | `queue_full` | too many requests queued for that site |
 | 429 | `rate_limited` | the site itself shows a limit message; not retried |
 | 503 | `needs_login` | login wall or login redirect; run `bun run login <site>` |
 | 503 | `needs_human` | captcha/Cloudflare/block page; solve it yourself |
 | 503 | `site_disabled` | provider disabled in `gateway.config.json` |
 | 502 | `adapter_error` | selectors drifted or the page is in an unexpected state |
+| 502 | `stream_rewritten` | streaming only: the page rewrote text already sent as SSE deltas; retry with `"stream": false` |
 | 504 | `response_timeout` | no first token in time, or the response exceeded its limit |
 
 Captchas are never solved, limits are never retried, and nothing tries to evade a challenge.
@@ -128,7 +130,7 @@ HEADLESS=false
 PROFILE_DIR=./playwright-profile     # one subdirectory per provider and profile
 BROWSER_EXECUTABLE_PATH=/path/to/chrome
 API_KEY=change-me                    # auth stays off when unset
-API_KEY_FILE=./config/api_key        # optional key file, mode 600
+API_KEY_FILE=./config/api_key        # optional key file, mode 600; if set, it must exist and be non-empty
 REQUEST_TIMEOUT_MS=300000
 MAX_BODY_BYTES=2000000
 MAX_MESSAGES=128
@@ -143,7 +145,7 @@ TOOL_EMULATION=false                 # one-turn tool_calls emulation (non-stream
 CONFIG_FILE=./gateway.config.json
 ```
 
-`API_KEY=$(cat config/api_key) bun start` uses a generated key; `bun run keygen` writes one (mode 600) to `API_KEY_FILE` or `./config/api_key` without printing it.
+Setting `API_KEY_FILE` asks for auth: if that file is missing or empty, `bun start` refuses to start instead of silently running without a key. `API_KEY=$(cat config/api_key) bun start` uses a generated key; `bun run keygen` writes one (mode 600) to `API_KEY_FILE` or `./config/api_key` without printing it.
 
 Per-site settings and selector overrides go in `gateway.config.json` (git-ignored; see [`gateway.config.example.json`](gateway.config.example.json)):
 
@@ -190,6 +192,8 @@ curl http://127.0.0.1:8787/debug/conversations             # live conversation p
 curl -X DELETE http://127.0.0.1:8787/debug/conversations/claude/demo-1
 ```
 
+Page-touching debug calls (`check`, `selectors`, `capture`, `release`, conversation reset) answer 400 `site is busy` while that site has a completion running or queued, and completions sent during one wait for it, so the two never share a page.
+
 Debug output can contain your conversations and account details; it stays local and is git-ignored.
 
 ## Development
@@ -200,9 +204,14 @@ bun run test        # LOG_LEVEL=silent, generous browser timeout
 bun run test:coverage
 bun run lint        # Biome format + lint
 bun run format      # rewrite formatting in place
+bun run e2e:mock    # start the real server against the mock page and test it over HTTP
 ```
 
-Tests cover provider resolution and selector groups, prompt trimming, the per-site queue (serialization, minimum delay, queue-full, failure recovery), route validation, error taxonomy, conversation-id sanitizing, profile separation and tool-emulation parsing. Mock-page tests drive the real adapter against a local fixture in headless Chromium (streaming, markdown rewrite, model picker, conversation turns, login wall, captcha, site limit, timeout, debug artifacts); they skip when no browser is available. Live logins are still not automated.
+Tests cover provider resolution and selector groups, prompt trimming, the per-site queue (serialization, minimum delay, queue-full, failure recovery), route validation, error taxonomy, conversation-id sanitizing, profile separation and tool-emulation parsing. Mock-page tests drive the real adapter against a local fixture in headless Chromium (streaming, markdown rewrite, model picker, conversation turns, login wall, captcha, site limit, timeout, debug artifacts); they skip when no browser is available. `bun run e2e:mock` starts the actual server (headless, temp profile) with `copilot` pointed at that fixture and checks health, models, non-stream and stream completions, a configured model, conversations, debug routes and auth off/on/key file/broken key file over HTTP.
+
+## Smoke test against a real account
+
+After `bun run login <provider>`, run `bun run smoke <provider>` (for example `bun run smoke copilot`). It uses a running gateway or starts one, then checks health, models, that you are signed in, a non-stream reply, a streamed reply and a two-turn conversation: four short prompts in total. Each failed step prints what to do next; the exit code is 0 only when all pass. Options: `--base http://127.0.0.1:8787`, `--profile work`; it sends `API_KEY` (or the `API_KEY_FILE` key) when set.
 
 ## Deprecated code
 

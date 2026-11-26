@@ -4,7 +4,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { AdapterError, NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout } from '../src/errors.js';
+import { AdapterError, NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout, StreamRewritten } from '../src/errors.js';
+import { buildProviderSettings } from '../src/config.js';
 import { runChat, runTurn, type ChatRuntime } from '../src/browser/web-ai.js';
 import { writeArtifacts } from '../src/browser/debug.js';
 import { findBrowser } from '../src/browser/browser.js';
@@ -126,6 +127,66 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
       );
       assert.match(answer, /```js\nconst x = 1;\n```/);
       assert.equal(deltas.join(''), answer);
+      await page.close();
+    }
+
+    // Markdown that re-renders while streaming: closing ** and ``` move as text grows.
+    // Before the fix the joined deltas froze at "Hello **wor**" while the answer was "Hello **world**".
+    {
+      const page = await context.newPage();
+      const deltas: string[] = [];
+      const answer = await runChat(
+        page,
+        mockProvider(`${base}/chat?mode=markup`),
+        runtimeWith({}, { firstTokenTimeoutMs: 10_000 }),
+        [{ role: 'user', content: 'hi' }],
+        { onDelta: (delta) => deltas.push(delta) },
+      );
+      assert.equal(answer, 'Hello **world**\n\n```js\nconst x = 1;\n```');
+      assert.equal(deltas.join(''), answer);
+      assert.ok(deltas.length > 1, `expected incremental deltas, got ${JSON.stringify(deltas)}`);
+      await page.close();
+    }
+
+    // A page that replaces already-streamed text fails loudly instead of ending on the wrong answer.
+    {
+      const page = await context.newPage();
+      const deltas: string[] = [];
+      await assert.rejects(
+        () =>
+          runChat(page, mockProvider(`${base}/chat?mode=replace`), runtimeWith(), [{ role: 'user', content: 'hi' }], {
+            onDelta: (delta) => deltas.push(delta),
+          }),
+        (error: unknown) => error instanceof StreamRewritten && error.code === 'stream_rewritten',
+      );
+      assert.equal(deltas.join(''), 'first draft');
+      await page.close();
+    }
+
+    // The same rewrite without streaming is just the final answer.
+    {
+      const page = await context.newPage();
+      const answer = await runChat(page, mockProvider(`${base}/chat?mode=replace`), runtimeWith(), [
+        { role: 'user', content: 'hi' },
+      ]);
+      assert.equal(answer, 'second answer');
+      await page.close();
+    }
+
+    // sites.<id>.model from the config file reaches the picker (config -> runtime -> page).
+    {
+      const page = await context.newPage();
+      const picker = { modelOpen: ['#models-button'], model: ['#models .option'] };
+      const provider = mockProvider(`${base}/chat?mode=model`, picker);
+      const settings = {
+        ...buildProviderSettings(provider, { model: ' Deep ', settleMs: 200, pollMs: 40, readyTimeoutMs: 3_000 }),
+        headless: true,
+      };
+      const answer = await runChat(page, provider, { settings, selectors: settings.selectors }, [
+        { role: 'user', content: 'hi' },
+      ]);
+      assert.equal(settings.model, 'Deep');
+      assert.equal(answer, 'model:Deep');
       await page.close();
     }
 

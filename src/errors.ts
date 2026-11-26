@@ -69,6 +69,13 @@ export class AdapterError extends GatewayError {
   }
 }
 
+/** Streaming only: the page changed text that had already been sent as SSE deltas. */
+export class StreamRewritten extends GatewayError {
+  constructor(message: string, site?: string) {
+    super(message, { status: 502, code: 'stream_rewritten', type: 'webai_adapter_error', site });
+  }
+}
+
 export class Cancelled extends GatewayError {
   constructor(message: string, site?: string) {
     super(message, { status: 499, code: 'cancelled', type: 'cancelled', site });

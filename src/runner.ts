@@ -1,5 +1,5 @@
 import { providerConfig } from './config.js';
-import { GatewayError, QueueFull, abortError } from './errors.js';
+import { BadRequest, GatewayError, QueueFull, abortError } from './errors.js';
 import { SerialQueue } from './queue.js';
 import type { ProviderConfig } from './providers.js';
 import type { ChatMessage } from './prompt.js';
@@ -15,7 +15,11 @@ export type RunOptions = {
 
 export type RunRecord = { at: number; ok: boolean; ms: number; code?: string };
 
-type CompleteFn = (provider: ProviderConfig, messages: ChatMessage[], options: CompletionOptions) => Promise<string>;
+export type CompleteFn = (
+  provider: ProviderConfig,
+  messages: ChatMessage[],
+  options: CompletionOptions,
+) => Promise<string>;
 
 /**
  * Per-provider FIFO queue (ported from webai-gateway's SiteRunner): requests to
@@ -89,6 +93,34 @@ export class ProviderRunner {
       } finally {
         this.busy = false;
         this.lastEnd = Date.now();
+      }
+    });
+    const settle = () => {
+      this.pending -= 1;
+    };
+    task.then(settle, settle);
+    return task;
+  }
+
+  /**
+   * Run a page-touching operation that is not a completion (status check,
+   * selector report, capture, release, conversation reset) under the same
+   * serialization as completions. It refuses to start while anything is
+   * running or queued, and while it runs, completions queue behind it instead
+   * of sharing the page. It does not count as a request for `minDelayMs` or
+   * `recent`.
+   */
+  exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.busy || this.pending > 0) {
+      throw new BadRequest(`${this.provider.id}: site is busy; try again when idle`, this.provider.id);
+    }
+    this.pending += 1;
+    this.busy = true;
+    const task = this.serial.run(async () => {
+      try {
+        return await operation();
+      } finally {
+        this.busy = false;
       }
     });
     const settle = () => {

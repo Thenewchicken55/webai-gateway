@@ -25,3 +25,22 @@ export async function extractMarkdownLast(locator: Locator): Promise<string> {
   const texts = await extractMarkdownAll(locator);
   return texts.at(-1) ?? '';
 }
+
+/** Markdown the extractor closes at the end of a snapshot: emphasis, code, links and table pipes. */
+const TRAILING_MARKUP_RE = /[*_~`)\]|]\s*$/;
+
+/**
+ * The part of a reply snapshot that is safe to stream as an append-only SSE delta.
+ *
+ * The extractor rebuilds markdown from the live DOM, so every snapshot closes
+ * its open spans: `Hello **wor**` becomes `Hello **world**` as text arrives, and
+ * a code block's closing fence moves down as lines are added. Text that ends in
+ * such a closing marker may still grow, so the last word and the whitespace
+ * before it are held back until something plain follows or the reply finishes.
+ * Plain text streams unchanged.
+ */
+export function stableStreamPrefix(text: string): string {
+  if (!TRAILING_MARKUP_RE.test(text)) return text;
+  const lastWord = text.search(/\s+\S*\s*$/);
+  return lastWord === -1 ? '' : text.slice(0, lastWord);
+}

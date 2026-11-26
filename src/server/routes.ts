@@ -2,14 +2,14 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { z } from 'zod';
-import { config, providerConfig, refreshConfig } from '../config.js';
+import { config, providerConfig, refreshConfig, type AuthState } from '../config.js';
 import { BadRequest, GatewayError, SiteDisabled, UnsupportedFeature } from '../errors.js';
 import { logEvent, newRequestId } from '../log.js';
 import { conversationStats, resetConversation, sanitizeConversationId, sweepConversations } from '../conversations.js';
 import { emulationInstruction, normalizeTools, parseToolReply } from '../tools.js';
 import { estimateTokens, type ChatMessage } from '../prompt.js';
 import { providerIds, providers, resolveProvider, type ProviderConfig, type ProviderId } from '../providers.js';
-import { ProviderRunner } from '../runner.js';
+import { ProviderRunner, type CompleteFn } from '../runner.js';
 import { captureProvider, checkProvider, selectorReport } from '../browser/web-ai.js';
 import { isBrowserOpen, releaseProvider, sanitizeProfile } from '../browser/browser.js';
 import type { CompletionChunk, OpenAIError } from './types.js';
@@ -119,11 +119,13 @@ const sameSecret = (a: string, b: string) => {
   return left.length === right.length && timingSafeEqual(left, right);
 };
 
-const apiAuth = (request: Request) => {
-  if (!config.apiKey) return true;
+const apiAuth = (request: Request, auth: AuthState) => {
+  if (auth.mode === 'disabled') return true;
+  // Auth was requested but the key is unavailable: refuse everything rather than fail open.
+  if (auth.mode === 'misconfigured') return false;
   const authorization = request.headers.get('authorization') ?? '';
   const bearer = authorization.toLowerCase().startsWith('bearer ') ? authorization.slice(7).trim() : '';
-  return sameSecret(bearer, config.apiKey) || sameSecret(request.headers.get('x-api-key') ?? '', config.apiKey);
+  return sameSecret(bearer, auth.key) || sameSecret(request.headers.get('x-api-key') ?? '', auth.key);
 };
 
 const usageOf = (messages: ChatMessage[], answer: string) => {
@@ -179,7 +181,17 @@ class DeltaChannel {
 
 type AppEnv = { Variables: { requestId: string } };
 
-export function createApp() {
+export type AppOptions = {
+  /** Defaults to the process configuration (`API_KEY` / `API_KEY_FILE`). */
+  auth?: AuthState;
+  /** Browser work for completions; injectable so route tests need no browser. */
+  complete?: CompleteFn;
+};
+
+export function createApp(options: AppOptions = {}) {
+  const auth = options.auth ?? config.auth;
+  const newRunner = (provider: ProviderConfig) =>
+    options.complete ? new ProviderRunner(provider, options.complete) : new ProviderRunner(provider);
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => {
     refreshConfig();
@@ -203,7 +215,7 @@ export function createApp() {
 
   const runners = new Map<ProviderId, ProviderRunner>();
   for (const provider of Object.values(providers)) {
-    if (providerConfig(provider.id).enabled) runners.set(provider.id, new ProviderRunner(provider));
+    if (providerConfig(provider.id).enabled) runners.set(provider.id, newRunner(provider));
   }
 
   /** Respects hot-reloaded `enabled`, creating the runner on first use. */
@@ -211,14 +223,27 @@ export function createApp() {
     if (!providerConfig(provider.id).enabled) return undefined;
     let runner = runners.get(provider.id);
     if (!runner) {
-      runner = new ProviderRunner(provider);
+      runner = newRunner(provider);
       runners.set(provider.id, runner);
     }
     return runner;
   };
 
   const requireKey = async (c: Context, next: Next) => {
-    if (!apiAuth(c.req.raw)) {
+    if (auth.mode === 'misconfigured') {
+      return c.body(
+        JSON.stringify({
+          error: {
+            message: `Authentication is configured but unavailable: ${auth.reason}`,
+            type: 'server_error',
+            code: 'auth_misconfigured',
+          },
+        }),
+        503,
+        { 'content-type': 'application/json' },
+      );
+    }
+    if (!apiAuth(c.req.raw, auth)) {
       return c.body(
         JSON.stringify({
           error: {
@@ -252,8 +277,6 @@ export function createApp() {
     return runner;
   };
 
-  const isBusy = (runner: ProviderRunner) => runner.busy || runner.depth > 0;
-
   app.get('/', (c) =>
     c.json({
       name: 'webai-gateway',
@@ -262,7 +285,11 @@ export function createApp() {
     }),
   );
   app.get('/health', (c) =>
-    c.json({ status: 'ok', browser: 'persistent-playwright', authentication: config.apiKey ? 'required' : 'disabled' }),
+    c.json({
+      status: auth.mode === 'misconfigured' ? 'error' : 'ok',
+      browser: 'persistent-playwright',
+      authentication: auth.mode,
+    }),
   );
   app.get('/healthz', (c) => c.json({ ok: true }));
   app.get('/v1/models', (c) =>
@@ -552,9 +579,11 @@ export function createApp() {
     const id = sanitizeConversationId(c.req.param('id'));
     if (!id) throw new BadRequest('conversation id is empty after sanitizing');
     const profileHeader = c.req.header('x-profile');
-    return c.json({
-      reset: await resetConversation(provider.id, id, profileHeader ? sanitizeProfile(profileHeader) : 'default'),
-    });
+    const profile = profileHeader ? sanitizeProfile(profileHeader) : 'default';
+    // Closing the page mid-turn would break the running completion, so reset waits for the slot too.
+    const runner = runnerFor(provider);
+    const reset = () => resetConversation(provider.id, id, profile);
+    return c.json({ reset: await (runner ? runner.exclusive(reset) : reset()) });
   });
 
   app.get('/debug/sites', (c) =>
@@ -576,28 +605,26 @@ export function createApp() {
     ),
   );
 
+  // Page-touching diagnostics hold the provider's queue slot for their whole run, so a
+  // completion submitted meanwhile waits instead of sharing (or losing) the page.
   app.post('/debug/:site/check', async (c) => {
     const runner = runnerForSite(c.req.param('site'));
-    if (isBusy(runner)) throw new BadRequest(`${runner.provider.id}: site is busy; try again when idle`);
-    return c.json(await checkProvider(runner.provider));
+    return c.json(await runner.exclusive(() => checkProvider(runner.provider)));
   });
 
   app.get('/debug/:site/selectors', async (c) => {
     const runner = runnerForSite(c.req.param('site'));
-    if (isBusy(runner)) throw new BadRequest(`${runner.provider.id}: site is busy; try again when idle`);
-    return c.json(await selectorReport(runner.provider));
+    return c.json(await runner.exclusive(() => selectorReport(runner.provider)));
   });
 
   app.post('/debug/:site/capture', async (c) => {
     const runner = runnerForSite(c.req.param('site'));
-    if (isBusy(runner)) throw new BadRequest(`${runner.provider.id}: site is busy; try again when idle`);
-    return c.json({ path: await captureProvider(runner.provider, 'manual') });
+    return c.json({ path: await runner.exclusive(() => captureProvider(runner.provider, 'manual')) });
   });
 
   app.post('/debug/:site/release', async (c) => {
     const runner = runnerForSite(c.req.param('site'));
-    if (isBusy(runner)) throw new BadRequest(`${runner.provider.id}: site is busy; try again when idle`);
-    await releaseProvider(runner.provider.id);
+    await runner.exclusive(() => releaseProvider(runner.provider.id));
     return c.json({ released: runner.provider.id });
   });
 

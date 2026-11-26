@@ -8,6 +8,8 @@ bun run lint            # Biome check
 bun run test            # LOG_LEVEL=silent, 120 s browser timeout
 bun run test:coverage   # same plus Bun coverage
 bun test test/routes.test.ts          # one file
+bun run e2e:mock        # real server + mock page over HTTP (needs Chromium)
+bun run smoke copilot   # live check against your signed-in account (manual)
 ```
 
 `bun run test` runs every suite. Browser suites skip themselves when neither
@@ -18,17 +20,17 @@ still green.
 
 | File | Covers | Needs browser |
 |---|---|---|
-| `test/routes.test.ts` | health/models, auth-free validation, tool rejection, request ids | no |
+| `test/routes.test.ts` | health/models, validation, tool rejection, request ids, auth required/misconfigured, debug busy during a completion (injected `complete`) | no |
 | `test/providers.test.ts` | aliases, `webai/` prefix, selector groups | no |
-| `test/config.test.ts` | safe defaults, per-site settings | no |
+| `test/config.test.ts` | safe defaults, per-site settings, `sites.<id>.model` from `CONFIG_FILE`, auth resolution, `serve` refusing a missing key file | no |
 | `test/prompt.test.ts` | flattening, system preservation, truncation | no |
 | `test/queue.test.ts` | serial queue ordering/failure | no |
-| `test/runner.test.ts` | one-at-a-time, queue_full, min delay, history | no |
+| `test/runner.test.ts` | one-at-a-time, queue_full, min delay, history, `exclusive` debug operations | no |
 | `test/conversations.test.ts` | id sanitizing, key separation by provider/profile | no |
 | `test/browser.test.ts` | request counters, profile sanitizing/directories | no |
 | `test/tools.test.ts` | tool normalization, instruction, reply parsing | no |
-| `test/adapters.test.ts` | full adapter against the fixture: streaming, rewrite, model picker, conversation turns, login wall, challenge, limit, timeout, artifacts | yes |
-| `test/markdown.test.ts` | headings, lists, quotes, tables, fences | yes |
+| `test/adapters.test.ts` | full adapter against the fixture: streaming, rewrite, markdown re-render while streaming, `stream_rewritten`, config→picker, model picker, conversation turns, login wall, challenge, limit, timeout, artifacts | yes |
+| `test/markdown.test.ts` | headings, lists, quotes, tables, fences; `stableStreamPrefix` (pure) | partly |
 
 ## The mock page
 
@@ -39,6 +41,9 @@ still green.
 | `stream` (default) | three chunks, one per second, stop button visible until done |
 | `instant` | full reply immediately, no stop button |
 | `rewrite` | partial text, then markdown HTML rewrite |
+| `markup` | bold and a code block re-rendered as they grow (`**wor**` → `**world**`) |
+| `replace` | a draft replaced by a different answer |
+| `model` | replies with the selected model (`model:Deep`) |
 | `wall` | signed-out UI |
 | `challenge` | bot-check marker |
 | `limit` | usage-limit banner |
@@ -51,6 +56,14 @@ selected model in `#selected-model`.
 points a `Bun.serve` instance at the fixture, and drives the real adapter. It
 declares the minimal Bun type it needs, because the project does not depend on
 `bun-types`.
+
+## End-to-end over HTTP
+
+`scripts/e2e-mock.ts` (`bun run e2e:mock`) serves the fixture, starts
+`scripts/serve-mock.ts` (which only points `copilot` at the fixture and then runs
+`src/index.ts serve`) with a temp profile and config, and checks the API the way
+a client does. It restarts the server for auth off, `API_KEY`, `API_KEY_FILE`
+and a missing key file. It is not part of `bun run test`.
 
 ## CI
 

@@ -6,6 +6,8 @@ here; add new gaps from `KNOWN_ISSUES.md` when they get a decision.
 
 ## P0 — validate against reality
 
+- [ ] Run `bun run smoke <provider>` on one signed-in provider and record the
+      result (and any `stream_rewritten` or selector drift) here.
 - [ ] Sign in to each provider and run `bun run check <provider>` plus one real
       request. Record which selectors drift in `docs/SELECTORS.md` and fix
       defaults in `src/providers.ts` (`login`, `doctor`).

@@ -84,7 +84,9 @@ console.log(result.choices[0].message.content);
 - Each request opens a fresh chat, with the whole `messages` array flattened into one prompt. Aider's system instructions are preserved when long conversations are trimmed to `COMPOSER_MAX_CHARS`.
 - Replies are the DOM converted to light markdown (code fences, lists, bold, links), not just visible text.
 - `usage` is a chars/4 estimate; web UIs report none.
-- Ignored: `temperature`, `max_tokens`, `tools`, images.
+- `temperature`, `max_tokens` and images are ignored (images become a placeholder).
+- Tool/function calling is not supported: a request with `tools` or `functions` is rejected with `400 unsupported_feature` instead of silently returning prose. Use a text or whole-file edit mode.
+- Queue-full and rate-limit responses (429) include `Retry-After`.
 
 ## Errors
 
@@ -97,6 +99,7 @@ Errors are OpenAI-shaped and typed, so a login wall is not mistaken for a stale 
 | HTTP | code | meaning |
 |---|---|---|
 | 400 | `invalid_request` | bad body, unknown model |
+| 400 | `unsupported_feature` | `tools`/`functions` sent; this gateway has no function calling |
 | 401 | `invalid_api_key` | wrong/missing bearer when `API_KEY` is set |
 | 429 | `queue_full` | too many requests queued for that site |
 | 429 | `rate_limited` | the site itself shows a limit message; not retried |
@@ -179,7 +182,7 @@ bun run typecheck
 bun test
 ```
 
-Tests cover provider resolution and selector groups, prompt trimming, the per-site queue (serialization, minimum delay, queue-full, failure recovery), route validation and the error taxonomy. Browser behavior needs real accounts and is not automated.
+Tests cover provider resolution and selector groups, prompt trimming, the per-site queue (serialization, minimum delay, queue-full, failure recovery), route validation and the error taxonomy. Mock-page tests drive the real adapter against a local fixture in headless Chromium (streaming, markdown rewrite, login wall, captcha, site limit, timeout, debug artifacts); they skip when no browser is available. Live logins are still not automated.
 
 ## Deprecated code
 

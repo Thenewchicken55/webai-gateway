@@ -61,6 +61,21 @@ test('accepts tool messages and array text content before browser access', async
   assert.match((await response.json() as { error: { message: string } }).error.message, /Unsupported provider/);
 });
 
+test('rejects tool requests instead of silently ignoring them', async () => {
+  const response = await createApp().request('/v1/chat/completions', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'copilot',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ type: 'function', function: { name: 'read_file' } }],
+    }),
+  });
+  assert.equal(response.status, 400);
+  const body = await response.json() as { error: { code: string; message: string } };
+  assert.equal(body.error.code, 'unsupported_feature');
+  assert.match(body.error.message, /tool|function/i);
+});
+
 test('rejects overlong messages', async () => {
   const response = await createApp().request('/v1/chat/completions', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'copilot', messages: [{ role: 'user', content: 'x'.repeat(config.maxMessageChars + 1) }] }),

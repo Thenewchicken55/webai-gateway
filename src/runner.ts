@@ -5,7 +5,7 @@ import type { ProviderConfig } from './providers.js';
 import type { ChatMessage } from './prompt.js';
 import { completeWithProvider, type CompletionOptions } from './browser/web-ai.js';
 
-export type RunOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void };
+export type RunOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void; onStart?: () => void };
 
 type CompleteFn = (provider: ProviderConfig, messages: ChatMessage[], options: CompletionOptions) => Promise<string>;
 
@@ -49,6 +49,8 @@ export class ProviderRunner {
     const task = this.serial.run(async () => {
       await this.waitMinDelay(options.signal);
       this.busy = true;
+      // The generation timeout starts here, not while the request is queued.
+      options.onStart?.();
       try {
         const answer = await this.complete(this.provider, messages, options);
         this.lastOk = Date.now();

@@ -1,5 +1,6 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import type { Page } from 'playwright';
 import { config } from '../config.js';
 import type { ProviderId } from '../providers.js';
 import { peekPage } from './browser.js';
@@ -14,19 +15,23 @@ return root.outerHTML.slice(0, ${MAX_DOM_CHARS});`) as () => string;
 const stamp = () => new Date().toISOString().replace(/\.\d+Z$/, '').replace(/[:T]/g, '-');
 
 /**
- * Every failure gets `debug/<time>-<site>-<reason>/{screenshot.png,dom.html,meta.json}`.
+ * Writes `debug/<time>-<site>-<reason>/{screenshot.png,dom.html,meta.json}`.
  * Artifacts can contain conversation and account data, so the directory is
  * created mode 700 and is git-ignored.
  */
-export async function captureArtifacts(providerId: string, reason: string, selectorReport?: unknown): Promise<string | null> {
-  const page = await peekPage(providerId as ProviderId);
-  if (!page) return null;
+export async function writeArtifacts(
+  page: Page,
+  providerId: string,
+  reason: string,
+  selectorReport?: unknown,
+  debugDir = config.debugDir,
+): Promise<string | null> {
   try {
     const safeReason = reason.replace(/[^a-z0-9_.-]+/gi, '_').slice(0, 40);
-    const dir = path.join(config.debugDir, `${stamp()}-${providerId}-${safeReason}`);
+    const dir = path.join(debugDir, `${stamp()}-${providerId}-${safeReason}`);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     try {
-      chmodSync(config.debugDir, 0o700);
+      chmodSync(debugDir, 0o700);
       chmodSync(dir, 0o700);
     } catch {
       /* mode is best effort */
@@ -54,4 +59,11 @@ export async function captureArtifacts(providerId: string, reason: string, selec
   } catch {
     return null;
   }
+}
+
+/** Captures the provider's already-running page, if there is one. */
+export async function captureArtifacts(providerId: string, reason: string, selectorReport?: unknown): Promise<string | null> {
+  const page = await peekPage(providerId as ProviderId);
+  if (!page) return null;
+  return writeArtifacts(page, providerId, reason, selectorReport);
 }

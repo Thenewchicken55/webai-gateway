@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { providerIds, providers, type ProviderId, type ProviderSelectors } from './providers.js';
+import { providerIds, providers, type ProviderConfig, type ProviderId, type ProviderSelectors } from './providers.js';
 
 const bool = (value: string | undefined, fallback: boolean) =>
   value === undefined ? fallback : ['true', '1', 'yes'].includes(value.toLowerCase());
@@ -72,12 +72,17 @@ export const config = {
   debugDir: path.resolve(process.env.DEBUG_DIR ?? './debug'),
 };
 
-function buildSelectors(id: ProviderId, override: Partial<ProviderSelectors> = {}): ProviderSelectors {
-  const selectors = { ...providers[id].selectors } as Record<string, string[]>;
+function buildSelectors(base: ProviderSelectors, override: Partial<ProviderSelectors> = {}): ProviderSelectors {
+  const selectors = { ...base } as Record<string, string[]>;
   for (const [group, value] of Object.entries(override)) {
     if (Array.isArray(value) && value.every((entry) => typeof entry === 'string')) selectors[group] = value;
   }
   return selectors as unknown as ProviderSelectors;
+}
+
+/** Effective selectors for a provider: its defaults plus config overrides. */
+export function providerSelectors(provider: ProviderConfig): ProviderSelectors {
+  return buildSelectors(provider.selectors, overrides[provider.id]?.selectors);
 }
 
 const settingsCache = new Map<ProviderId, ProviderSettings>();
@@ -96,7 +101,7 @@ export function providerConfig(id: ProviderId): ProviderSettings {
     maxResponseMs: override.maxResponseMs ?? config.requestTimeoutMs,
     settleMs: override.settleMs ?? 2_500,
     pollMs: override.pollMs ?? 250,
-    selectors: buildSelectors(id, override.selectors),
+    selectors: providerSelectors(providers[id]),
   };
   settingsCache.set(id, settings);
   return settings;

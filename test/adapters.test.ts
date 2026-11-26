@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { chromium } from 'playwright';
+import { NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout } from '../src/errors.js';
+import { runChat, type ChatRuntime } from '../src/browser/web-ai.js';
+import { writeArtifacts } from '../src/browser/debug.js';
+import { findBrowser } from '../src/browser/browser.js';
+import type { ProviderConfig, ProviderSelectors } from '../src/providers.js';
+
+const fixture = readFileSync(new URL('./fixtures/mock-chat.html', import.meta.url), 'utf8');
+
+const browserPath = (() => {
+  try {
+    return findBrowser();
+  } catch {
+    return undefined;
+  }
+})();
+const browserAvailable = browserPath !== undefined || existsSync(chromium.executablePath());
+
+const selectors = (overrides: Partial<ProviderSelectors> = {}): ProviderSelectors => ({
+  input: ['#composer'],
+  send: ['#send'],
+  stop: ['#stop'],
+  assistant: ['#log .assistant'],
+  loggedOut: ['#signin'],
+  loggedIn: ['#app'],
+  humanChallenge: ['#challenge'],
+  errorBanner: ['#error'],
+  ...overrides,
+});
+
+const mockProvider = (url: string, overrides: Partial<ProviderSelectors> = {}): ProviderConfig => ({
+  id: 'copilot',
+  label: 'Mock chat',
+  url,
+  hostSuffixes: ['127.0.0.1'],
+  loginUrlPatterns: [],
+  selectors: selectors(overrides),
+});
+
+const runtimeWith = (overrides: Partial<ProviderSelectors> = {}, settings: Partial<ChatRuntime['settings']> = {}): ChatRuntime => {
+  const effective = selectors(overrides);
+  return {
+    selectors: effective,
+    settings: {
+      enabled: true,
+      headless: true,
+      minDelayMs: 0,
+      maxQueue: 8,
+      readyTimeoutMs: 3_000,
+      firstTokenTimeoutMs: 2_000,
+      maxResponseMs: 10_000,
+      settleMs: 250,
+      pollMs: 40,
+      selectors: effective,
+      ...settings,
+    },
+  };
+};
+
+const startServer = () => Bun.serve({
+  hostname: '127.0.0.1',
+  port: 0,
+  fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/chat') return new Response(fixture, { headers: { 'content-type': 'text/html' } });
+    return new Response('not found', { status: 404 });
+  },
+});
+
+test('drives a mock chat page through the real adapter', { skip: !browserAvailable }, async () => {
+  const server = startServer();
+  const base = `http://127.0.0.1:${server.port}`;
+  const profile = mkdtempSync(path.join(tmpdir(), 'webai-mock-'));
+  const context = await chromium.launchPersistentContext(profile, {
+    headless: true,
+    ...(browserPath ? { executablePath: browserPath } : {}),
+  });
+  try {
+    // Incremental streaming, deltas concatenating to the final text.
+    {
+      const page = await context.newPage();
+      const deltas: string[] = [];
+      const answer = await runChat(page, mockProvider(`${base}/chat?mode=stream`), runtimeWith(), [{ role: 'user', content: 'hi' }], {
+        onDelta: (delta) => deltas.push(delta),
+      });
+      assert.equal(answer, 'Hello there, world!');
+      assert.equal(deltas.join(''), answer);
+      assert.ok(deltas.length > 1, `expected several deltas, got ${JSON.stringify(deltas)}`);
+      await page.close();
+    }
+
+    // Final markdown rewrite after the first partial delta.
+    {
+      const page = await context.newPage();
+      const deltas: string[] = [];
+      const answer = await runChat(page, mockProvider(`${base}/chat?mode=rewrite`), runtimeWith(), [{ role: 'user', content: 'code' }], {
+        onDelta: (delta) => deltas.push(delta),
+      });
+      assert.match(answer, /```js\nconst x = 1;\n```/);
+      assert.equal(deltas.join(''), answer);
+      await page.close();
+    }
+
+    // No stop selector: falls back to the settle window instead of hanging.
+    {
+      const page = await context.newPage();
+      const answer = await runChat(page, mockProvider(`${base}/chat?mode=stream`, { stop: [] }), runtimeWith({ stop: [] }), [{ role: 'user', content: 'hi' }]);
+      assert.equal(answer, 'Hello there, world!');
+      await page.close();
+    }
+
+    // Login wall.
+    {
+      const page = await context.newPage();
+      await assert.rejects(
+        () => runChat(page, mockProvider(`${base}/chat?mode=wall`), runtimeWith(), [{ role: 'user', content: 'hi' }]),
+        (error: unknown) => error instanceof NeedsLogin && error.code === 'needs_login' && error.status === 503,
+      );
+      await page.close();
+    }
+
+    // Captcha/challenge.
+    {
+      const page = await context.newPage();
+      await assert.rejects(
+        () => runChat(page, mockProvider(`${base}/chat?mode=challenge`), runtimeWith(), [{ role: 'user', content: 'hi' }]),
+        (error: unknown) => error instanceof NeedsHuman && error.code === 'needs_human',
+      );
+      await page.close();
+    }
+
+    // Site-side limit message becomes 429 rate_limited, without retrying.
+    {
+      const page = await context.newPage();
+      await assert.rejects(
+        () => runChat(page, mockProvider(`${base}/chat?mode=limit`), runtimeWith({}, { firstTokenTimeoutMs: 600 }), [{ role: 'user', content: 'hi' }]),
+        (error: unknown) => error instanceof RateLimited && /limit/i.test(error.message),
+      );
+      await page.close();
+    }
+
+    // No reply at all: 504 response_timeout.
+    {
+      const page = await context.newPage();
+      await assert.rejects(
+        () => runChat(page, mockProvider(`${base}/chat?mode=silent`), runtimeWith({}, { firstTokenTimeoutMs: 400 }), [{ role: 'user', content: 'hi' }]),
+        (error: unknown) => error instanceof ResponseTimeout && error.code === 'response_timeout',
+      );
+      await page.close();
+    }
+
+    // Failure artifacts are written from the live page.
+    {
+      const page = await context.newPage();
+      await page.goto(`${base}/chat`, { waitUntil: 'domcontentloaded' });
+      const debugDir = mkdtempSync(path.join(tmpdir(), 'webai-debug-'));
+      const dir = await writeArtifacts(page, 'copilot', 'unit test', { demo: true }, debugDir);
+      assert.ok(dir);
+      assert.ok(existsSync(path.join(dir, 'screenshot.png')));
+      assert.ok(existsSync(path.join(dir, 'dom.html')));
+      assert.ok(existsSync(path.join(dir, 'meta.json')));
+      const meta = JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8')) as { site: string; reason: string; selectors?: unknown };
+      assert.equal(meta.site, 'copilot');
+      assert.equal(meta.reason, 'unit test');
+      assert.deepEqual(meta.selectors, { demo: true });
+      rmSync(debugDir, { recursive: true, force: true });
+      await page.close();
+    }
+  } finally {
+    await context.close();
+    server.stop(true);
+    rmSync(profile, { recursive: true, force: true });
+  }
+});

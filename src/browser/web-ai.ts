@@ -1,5 +1,5 @@
 import type { Page } from 'playwright';
-import { config, providerConfig } from '../config.js';
+import { config, providerConfig, providerSelectors, type ProviderSettings } from '../config.js';
 import { AdapterError, Cancelled, GatewayError, NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout, abortError } from '../errors.js';
 import { flattenMessages, type ChatMessage } from '../prompt.js';
 import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '../providers.js';
@@ -9,14 +9,25 @@ import { extractMarkdownLast } from './markdown.js';
 
 export type CompletionOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void };
 
+/** Everything the adapter needs for one provider, injectable for tests. */
+export type ChatRuntime = { settings: ProviderSettings; selectors: ProviderSelectors };
+
+export const runtimeFor = (provider: ProviderConfig): ChatRuntime => ({
+  settings: providerConfig(provider.id),
+  selectors: providerSelectors(provider),
+});
+
 const CHALLENGE_TITLE_RE = /just a moment|attention required|verify you are human|are you a robot|access denied|captcha|request could not be satisfied|403 forbidden|blocked/i;
 const LIMIT_RE = /too many requests|rate limit|usage limit|reached (your|the|our)[\w ]{0,30}limit|limit (reached|exceeded)|try again (later|in)/i;
+
+/** How long the reply must be unchanged before a vanished stop button is trusted. */
+const STOP_GONE_GRACE_MS = 150;
 
 type SelectorProbe = { selector: string; count?: number; visible?: number; error?: string };
 type ProbeReport = Record<string, SelectorProbe[]>;
 
 /**
- * Same `new Function` trick the markdown extractor uses: Bun rewrites named
+ * Same `new Function` trick as the markdown extractor: Bun rewrites named
  * functions with a `__name(...)` helper that does not exist in the page.
  */
 const probeFn = new Function('groups', `var out = {};
@@ -38,7 +49,6 @@ return out;`) as (groups: Record<string, string[]>) => ProbeReport;
 const bodyTailFn = new Function('return document.body ? document.body.innerText.slice(-4000) : "";') as () => string;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-const selectorsFor = (provider: ProviderConfig): ProviderSelectors => providerConfig(provider.id).selectors;
 const joinSelectors = (selectors: string[]) => selectors.join(', ');
 
 const hostOf = (url: string): string => {
@@ -77,16 +87,15 @@ function foreignHost(provider: ProviderConfig, url: string): string | null {
   return known ? null : `redirected to ${urlDetail(url)}`;
 }
 
-async function probe(page: Page, provider: ProviderConfig, ...groups: ProviderSelectorGroup[]): Promise<ProbeReport> {
-  const selectors = selectorsFor(provider);
+async function probe(page: Page, selectors: ProviderSelectors, ...groups: ProviderSelectorGroup[]): Promise<ProbeReport> {
   const payload: Record<string, string[]> = {};
-  for (const group of groups) payload[group] = selectors[group];
+  for (const group of groups) payload[group] = selectors[group] ?? [];
   return page.evaluate(probeFn, payload);
 }
 
 const anyVisible = (report: ProbeReport, group: string) => (report[group] ?? []).some((entry) => (entry.visible ?? 0) > 0);
 
-async function checkHuman(page: Page, provider: ProviderConfig): Promise<void> {
+async function checkHuman(page: Page, provider: ProviderConfig, selectors: ProviderSelectors): Promise<void> {
   const title = await page.title().catch(() => '');
   if (CHALLENGE_TITLE_RE.test(title)) {
     throw new NeedsHuman(
@@ -94,7 +103,7 @@ async function checkHuman(page: Page, provider: ProviderConfig): Promise<void> {
       provider.id,
     );
   }
-  const report = await probe(page, provider, 'humanChallenge').catch(() => undefined);
+  const report = await probe(page, selectors, 'humanChallenge').catch(() => undefined);
   if (report && anyVisible(report, 'humanChallenge')) {
     throw new NeedsHuman(
       `${provider.label} is showing a captcha/challenge. Solve it yourself with \`bun run login ${provider.id}\`.`,
@@ -103,9 +112,9 @@ async function checkHuman(page: Page, provider: ProviderConfig): Promise<void> {
   }
 }
 
-async function openChat(page: Page, provider: ProviderConfig): Promise<void> {
+async function openChat(page: Page, provider: ProviderConfig, settings: ProviderSettings): Promise<void> {
   const url = provider.newChatUrl ?? provider.url;
-  const timeout = Math.max(providerConfig(provider.id).readyTimeoutMs, 15_000);
+  const timeout = Math.max(settings.readyTimeoutMs, 15_000);
   try {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
   } catch (error) {
@@ -115,21 +124,21 @@ async function openChat(page: Page, provider: ProviderConfig): Promise<void> {
 }
 
 /** Wait until the page is logged in and shows a composer, or fail with a typed error. */
-async function ensureReady(page: Page, provider: ProviderConfig): Promise<void> {
-  const settings = providerConfig(provider.id);
+async function ensureReady(page: Page, provider: ProviderConfig, runtime: ChatRuntime): Promise<void> {
+  const { settings, selectors } = runtime;
   const startedAt = Date.now();
   const deadline = startedAt + settings.readyTimeoutMs;
   let inputSeenAt: number | undefined;
   while (true) {
-    await checkHuman(page, provider);
+    await checkHuman(page, provider, selectors);
     const redirected = loginRedirect(provider, page.url());
     if (redirected) throw needsLogin(provider, redirected);
 
-    const report = await probe(page, provider, 'loggedOut', 'loggedIn', 'input');
+    const report = await probe(page, selectors, 'loggedOut', 'loggedIn', 'input');
     if (anyVisible(report, 'input')) {
       // A usable composer wins over a stray header sign-in link.
       inputSeenAt ??= Date.now();
-      const confirmed = !selectorsFor(provider).loggedIn.length || anyVisible(report, 'loggedIn');
+      const confirmed = !selectors.loggedIn.length || anyVisible(report, 'loggedIn');
       if (confirmed || Date.now() - inputSeenAt > 4_000) return;
     } else if (anyVisible(report, 'loggedOut')) {
       throw needsLogin(provider, 'login wall visible');
@@ -148,22 +157,20 @@ async function ensureReady(page: Page, provider: ProviderConfig): Promise<void> 
   }
 }
 
-const assistantSelector = (provider: ProviderConfig) => joinSelectors(selectorsFor(provider).assistant);
-
-async function countReplies(page: Page, provider: ProviderConfig): Promise<number> {
-  const selector = assistantSelector(provider);
+async function countReplies(page: Page, selectors: ProviderSelectors): Promise<number> {
+  const selector = joinSelectors(selectors.assistant);
   return selector ? page.locator(selector).count() : 0;
 }
 
-async function replyText(page: Page, provider: ProviderConfig): Promise<string> {
-  const selector = assistantSelector(provider);
+async function replyText(page: Page, selectors: ProviderSelectors): Promise<string> {
+  const selector = joinSelectors(selectors.assistant);
   if (!selector) return '';
   return extractMarkdownLast(page.locator(selector)).catch(() => '');
 }
 
-async function sendPrompt(page: Page, provider: ProviderConfig, prompt: string): Promise<void> {
-  const settings = providerConfig(provider.id);
-  const input = page.locator(joinSelectors(selectorsFor(provider).input)).first();
+async function sendPrompt(page: Page, provider: ProviderConfig, runtime: ChatRuntime, prompt: string): Promise<void> {
+  const { settings, selectors } = runtime;
+  const input = page.locator(joinSelectors(selectors.input)).first();
   await input.waitFor({ state: 'visible', timeout: settings.readyTimeoutMs });
   try {
     await input.fill(prompt, { timeout: config.requestTimeoutMs });
@@ -172,7 +179,7 @@ async function sendPrompt(page: Page, provider: ProviderConfig, prompt: string):
   }
   await sleep(300);
 
-  const sendSelector = joinSelectors(selectorsFor(provider).send);
+  const sendSelector = joinSelectors(selectors.send);
   if (sendSelector) {
     const button = page.locator(sendSelector).first();
     try {
@@ -187,20 +194,20 @@ async function sendPrompt(page: Page, provider: ProviderConfig, prompt: string):
   await input.press('Enter');
 }
 
-async function isGenerating(page: Page, provider: ProviderConfig): Promise<boolean> {
-  if (!selectorsFor(provider).stop.length) return false;
-  const report = await probe(page, provider, 'stop').catch(() => undefined);
+async function isGenerating(page: Page, selectors: ProviderSelectors): Promise<boolean> {
+  if (!selectors.stop.length) return false;
+  const report = await probe(page, selectors, 'stop').catch(() => undefined);
   return report ? anyVisible(report, 'stop') : false;
 }
 
-async function stopGeneration(page: Page, provider: ProviderConfig): Promise<void> {
-  const selector = joinSelectors(selectorsFor(provider).stop);
+async function stopGeneration(page: Page, selectors: ProviderSelectors): Promise<void> {
+  const selector = joinSelectors(selectors.stop);
   if (!selector) return;
   await page.locator(selector).first().click({ timeout: 2_000 }).catch(() => undefined);
 }
 
-async function limitMessage(page: Page, provider: ProviderConfig): Promise<string | null> {
-  const bannerSelector = joinSelectors(selectorsFor(provider).errorBanner);
+async function limitMessage(page: Page, provider: ProviderConfig, selectors: ProviderSelectors): Promise<string | null> {
+  const bannerSelector = joinSelectors(selectors.errorBanner);
   if (bannerSelector) {
     const banner = page.locator(bannerSelector).first();
     if (await banner.isVisible().catch(() => false)) {
@@ -213,76 +220,109 @@ async function limitMessage(page: Page, provider: ProviderConfig): Promise<strin
   return match ? match[0] : null;
 }
 
+/** Extract the quote characters the SSE deltas rely on. */
+const prefixOf = (text: string, emitted: string) => (text.startsWith(emitted) ? text.slice(emitted.length) : '');
+
 /**
  * Watches the last assistant message grow and yields deltas as they appear.
- * Completion is the stop button disappearing (or no stop selector) plus text
- * unchanged for `settleMs`, which is what webai-gateway used.
+ *
+ * Completion is detected in two ways:
+ *  - the stop button was visible and then disappeared (fast path, no settle
+ *    delay), or
+ *  - no stop selector / never seen, so the text must be unchanged for
+ *    `settleMs` (the DeepSeek-style fallback).
  */
-async function streamReply(page: Page, provider: ProviderConfig, repliesBefore: number, options: CompletionOptions): Promise<string> {
-  const settings = providerConfig(provider.id);
+async function streamReply(
+  page: Page,
+  provider: ProviderConfig,
+  runtime: ChatRuntime,
+  repliesBefore: number,
+  options: CompletionOptions,
+): Promise<string> {
+  const { settings, selectors } = runtime;
   const startedAt = Date.now();
   let lastChangeAt = startedAt;
   let lastCheckAt = 0;
   let lastText = '';
   let emitted = '';
+  let sawGenerating = false;
 
   while (true) {
     if (options.signal?.aborted) {
-      await stopGeneration(page, provider);
+      await stopGeneration(page, selectors);
       throw abortError();
     }
 
     const now = Date.now();
     if (now - lastCheckAt > 2_000) {
       lastCheckAt = now;
-      await checkHuman(page, provider);
+      await checkHuman(page, provider, selectors);
       const redirected = loginRedirect(provider, page.url());
       if (redirected) throw needsLogin(provider, redirected);
     }
 
-    const text = (await countReplies(page, provider)) > repliesBefore ? await replyText(page, provider) : '';
+    const text = (await countReplies(page, selectors)) > repliesBefore ? await replyText(page, selectors) : '';
     if (text && text !== lastText) {
       lastText = text;
       lastChangeAt = Date.now();
-      if (text.startsWith(emitted) && text.length > emitted.length) {
-        options.onDelta?.(text.slice(emitted.length));
+      const delta = text.length > emitted.length ? prefixOf(text, emitted) : '';
+      if (delta) {
+        options.onDelta?.(delta);
         emitted = text;
       }
     }
 
-    const generating = await isGenerating(page, provider);
-    if (lastText && !generating && Date.now() - lastChangeAt >= settings.settleMs) break;
+    const generating = await isGenerating(page, selectors);
+    if (generating) sawGenerating = true;
+    if (lastText) {
+      const stableFor = Date.now() - lastChangeAt;
+      if (sawGenerating && !generating && stableFor >= STOP_GONE_GRACE_MS) break;
+      if (!sawGenerating && stableFor >= settings.settleMs) break;
+    }
 
     if (!lastText && Date.now() - startedAt > settings.firstTokenTimeoutMs) {
-      const limit = await limitMessage(page, provider);
+      const limit = await limitMessage(page, provider, selectors);
       if (limit) {
         throw new RateLimited(`${provider.label} appears to show a limit message (${JSON.stringify(limit)}). Not retrying; wait and try later.`, provider.id);
       }
       throw new ResponseTimeout(`${provider.label}: no reply started within ${settings.firstTokenTimeoutMs}ms`, provider.id);
     }
     if (Date.now() - startedAt > settings.maxResponseMs) {
-      await stopGeneration(page, provider);
+      await stopGeneration(page, selectors);
       throw new ResponseTimeout(`${provider.label}: response exceeded ${settings.maxResponseMs}ms`, provider.id);
     }
     await sleep(settings.pollMs);
   }
 
   // Text can be rewritten at the very end (markdown re-render); emit the tail.
-  if (lastText.startsWith(emitted) && lastText.length > emitted.length) {
-    options.onDelta?.(lastText.slice(emitted.length));
-  }
+  const tail = lastText.length > emitted.length ? prefixOf(lastText, emitted) : '';
+  if (tail) options.onDelta?.(tail);
   return lastText;
+}
+
+/**
+ * Full flow against an already-open page, with an injected runtime. Exported so
+ * tests can drive a mock chat page without a real provider or profile.
+ */
+export async function runChat(
+  page: Page,
+  provider: ProviderConfig,
+  runtime: ChatRuntime,
+  messages: ChatMessage[],
+  options: CompletionOptions = {},
+): Promise<string> {
+  await openChat(page, provider, runtime.settings);
+  await ensureReady(page, provider, runtime);
+  const repliesBefore = await countReplies(page, runtime.selectors);
+  await sendPrompt(page, provider, runtime, flattenMessages(messages));
+  return streamReply(page, provider, runtime, repliesBefore, options);
 }
 
 export async function completeWithProvider(provider: ProviderConfig, messages: ChatMessage[], options: CompletionOptions = {}): Promise<string> {
   try {
     if (options.signal?.aborted) throw abortError();
     const page = await getPage(provider.id);
-    await openChat(page, provider);
-    await ensureReady(page, provider);
-    const repliesBefore = await countReplies(page, provider);
-    await sendPrompt(page, provider, flattenMessages(messages));
-    return await streamReply(page, provider, repliesBefore, options);
+    return await runChat(page, provider, runtimeFor(provider), messages, options);
   } catch (error) {
     if (error instanceof Cancelled) throw error;
     if (error instanceof GatewayError) {
@@ -305,9 +345,10 @@ export type ProviderCheck = { site: string; status: string; message?: string; de
 /** Status probe used by `bun run check`, `doctor` and the debug endpoints. */
 export async function checkProvider(provider: ProviderConfig): Promise<ProviderCheck> {
   try {
+    const runtime = runtimeFor(provider);
     const page = await getPage(provider.id);
-    await openChat(page, provider);
-    await ensureReady(page, provider);
+    await openChat(page, provider, runtime.settings);
+    await ensureReady(page, provider, runtime);
     return { site: provider.id, status: 'ok' };
   } catch (error) {
     const code = error instanceof GatewayError ? error.code : 'error';
@@ -323,8 +364,9 @@ export async function checkProvider(provider: ProviderConfig): Promise<ProviderC
 
 export async function selectorReport(provider: ProviderConfig): Promise<Record<string, unknown>> {
   const page = await getPage(provider.id);
-  const groups = Object.keys(selectorsFor(provider)) as ProviderSelectorGroup[];
-  const report = await probe(page, provider, ...groups);
+  const runtime = runtimeFor(provider);
+  const groups = Object.keys(runtime.selectors) as ProviderSelectorGroup[];
+  const report = await probe(page, runtime.selectors, ...groups);
   return { ...report, _page: { url: page.url(), title: await page.title().catch(() => '') } };
 }
 

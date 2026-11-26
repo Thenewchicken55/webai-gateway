@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { z } from 'zod';
 import { config, providerConfig } from '../config.js';
-import { BadRequest, GatewayError, SiteDisabled } from '../errors.js';
+import { BadRequest, GatewayError, SiteDisabled, UnsupportedFeature } from '../errors.js';
 import { estimateTokens, type ChatMessage } from '../prompt.js';
 import { providers, resolveProvider, type ProviderId } from '../providers.js';
 import { ProviderRunner } from '../runner.js';
@@ -15,12 +15,17 @@ const contentPartSchema = z.object({ type: z.string().optional(), text: z.string
 const requestSchema = z.object({
   model: z.string().trim().min(1).default('copilot'),
   messages: z.array(z.object({
-    role: z.enum(['system', 'user', 'assistant', 'tool', 'developer']),
+    role: z.enum(['system', 'user', 'assistant', 'tool', 'developer', 'function']),
     content: z.union([z.string().min(1), z.array(contentPartSchema).min(1)]),
   })).min(1).max(config.maxMessages),
   stream: z.boolean().default(false),
   temperature: z.number().finite().min(0).max(2).optional(),
   max_tokens: z.number().int().positive().max(100_000).optional(),
+  // Declared so tool requests can be rejected explicitly instead of silently ignored.
+  tools: z.array(z.record(z.unknown())).optional(),
+  tool_choice: z.unknown().optional(),
+  functions: z.array(z.record(z.unknown())).optional(),
+  function_call: z.unknown().optional(),
 }).superRefine((value, ctx) => value.messages.forEach((message, index) => {
   const content = normalizeContent(message.content);
   if (!content.trim()) ctx.addIssue({ code: 'custom', path: ['messages', index, 'content'], message: 'message content cannot be empty' });
@@ -43,8 +48,11 @@ function normalizeContent(content: string | { type?: string; text?: string; [key
 const normalizeMessages = (messages: ParsedMessage[]): ChatMessage[] =>
   messages.map(({ role, content }) => ({ role, content: normalizeContent(content) }));
 
-const jsonResponse = (payload: unknown, status: number) =>
-  new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } });
+const jsonResponse = (payload: unknown, status: number, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json', ...headers } });
+
+const retryHeaders = (error: unknown): Record<string, string> =>
+  error instanceof GatewayError && error.status === 429 ? { 'retry-after': '5' } : {};
 
 function errorResponse(error: unknown, aborted = false) {
   if (aborted) {
@@ -58,7 +66,7 @@ function errorResponse(error: unknown, aborted = false) {
         code: error.code,
         ...(error.site ? { site: error.site } : {}),
       } satisfies OpenAIError['error'],
-    }, error.status);
+    }, error.status, retryHeaders(error));
   }
   return jsonResponse({ error: { message: error instanceof Error ? error.message : 'Request failed', type: 'server_error' } }, 500);
 }
@@ -181,6 +189,13 @@ export function createApp() {
     const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return errorResponse(new BadRequest(parsed.error.message));
 
+    const toolsRequested = (parsed.data.tools?.length ?? 0) > 0 || (parsed.data.functions?.length ?? 0) > 0;
+    if (toolsRequested) {
+      return errorResponse(new UnsupportedFeature(
+        'Function/tool calling is not supported: this gateway drives chat web UIs that have no tool API. Remove `tools`/`functions` and use a text or whole-file edit mode.',
+      ));
+    }
+
     const { model, stream } = parsed.data;
     const messages = normalizeMessages(parsed.data.messages);
     let provider;
@@ -195,18 +210,26 @@ export function createApp() {
     const id = `chatcmpl-${randomUUID()}`;
     const created = Math.floor(Date.now() / 1000);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), config.requestTimeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Only the provider work is timed; queueing behind other requests is not.
+    const startTimer = () => {
+      timer ??= setTimeout(() => controller.abort(), config.requestTimeoutMs);
+    };
+    const stopTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+    };
     c.req.raw.signal.addEventListener('abort', () => controller.abort(), { once: true });
 
     if (!stream) {
       let answer: string;
       try {
-        answer = await runner.run(messages, { signal: controller.signal });
+        answer = await runner.run(messages, { signal: controller.signal, onStart: startTimer });
       } catch (error) {
-        clearTimeout(timer);
+        stopTimer();
         return errorResponse(error, controller.signal.aborted);
       }
-      clearTimeout(timer);
+      stopTimer();
       return c.json({
         id,
         object: 'chat.completion',
@@ -220,13 +243,25 @@ export function createApp() {
     const channel = new DeltaChannel();
     let job: Promise<string>;
     try {
-      job = runner.run(messages, { signal: controller.signal, onDelta: (delta) => channel.push(delta) });
+      job = runner.run(messages, {
+        signal: controller.signal,
+        onStart: startTimer,
+        onDelta: (delta) => channel.push(delta),
+      });
     } catch (error) {
-      clearTimeout(timer);
+      stopTimer();
       return errorResponse(error);
     }
-    job.then(() => channel.end(), (error) => channel.end(error));
-    job.then(() => clearTimeout(timer), () => clearTimeout(timer));
+    job.then(
+      () => {
+        channel.end();
+        stopTimer();
+      },
+      (error) => {
+        channel.end(error);
+        stopTimer();
+      },
+    );
 
     // Wait for the first event so login/challenge/queue failures are real HTTP errors.
     const first = await channel.take();

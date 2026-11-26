@@ -95,6 +95,7 @@ Supported model ids: `copilot`, `m365`, `chatgpt`, `claude`, `gemini`, `google-a
 
 | HTTP | code | what to do |
 |---|---|---|
+| 400 | `unsupported_feature` | the client sent `tools`/`functions`; use a text or whole-file edit mode |
 | 503 | `needs_login` | `bun run login <provider>` |
 | 503 | `needs_human` | solve the captcha/Cloudflare challenge yourself in a headed login window |
 | 429 | `queue_full` | wait; requests to one provider are queued and delayed |
@@ -120,6 +121,8 @@ API_KEY=change-me
 API_KEY_FILE=./config/api_key
 CONFIG_FILE=./gateway.config.json
 ```
+
+`REQUEST_TIMEOUT_MS` bounds each provider generation once it leaves the queue; time spent queued for that provider is bounded by `maxQueue` instead, so a busy queue does not cause a premature timeout.
 
 `COMPOSER_MAX_CHARS` caps what actually gets typed into the web composer, independent of `MAX_MESSAGE_CHARS`. Agentic clients attach a system prompt and tool schemas to every request; a consumer chat composer fails or hangs on tens of thousands of characters in one paste, so only the most recent content is sent and the oldest is dropped first. System instructions are preserved separately because clients like aider need them to parse the reply.
 

@@ -25,6 +25,12 @@ export class BadRequest extends GatewayError {
   }
 }
 
+export class UnsupportedFeature extends GatewayError {
+  constructor(message: string, site?: string) {
+    super(message, { status: 400, code: 'unsupported_feature', type: 'invalid_request_error', site });
+  }
+}
+
 export class NeedsLogin extends GatewayError {
   constructor(message: string, site?: string) {
     super(message, { status: 503, code: 'needs_login', type: 'webai_needs_login', site });

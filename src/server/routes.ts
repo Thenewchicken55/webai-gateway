@@ -6,6 +6,7 @@ import { config, providerConfig, refreshConfig } from '../config.js';
 import { BadRequest, GatewayError, SiteDisabled, UnsupportedFeature } from '../errors.js';
 import { logEvent, newRequestId } from '../log.js';
 import { conversationStats, sanitizeConversationId } from '../conversations.js';
+import { emulationInstruction, normalizeTools, parseToolReply } from '../tools.js';
 import { estimateTokens, type ChatMessage } from '../prompt.js';
 import { providers, resolveProvider, type ProviderId } from '../providers.js';
 import { ProviderRunner } from '../runner.js';
@@ -206,18 +207,22 @@ export function createApp() {
     const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return errorResponse(new BadRequest(parsed.error.message));
 
-    const toolsRequested = (parsed.data.tools?.length ?? 0) > 0 || (parsed.data.functions?.length ?? 0) > 0;
-    if (toolsRequested) {
-      return errorResponse(new UnsupportedFeature(
-        'Function/tool calling is not supported: this gateway drives chat web UIs that have no tool API. Remove `tools`/`functions` and use a text or whole-file edit mode.',
-      ));
+    const requestedTools = parsed.data.tools?.length ? parsed.data.tools : parsed.data.functions;
+    if (requestedTools?.length) {
+      if (!config.toolEmulation) {
+        return errorResponse(new UnsupportedFeature(
+          'Function/tool calling is not supported: this gateway drives chat web UIs that have no tool API. Remove `tools`/`functions`, use a text or whole-file edit mode, or set TOOL_EMULATION=true to emulate one non-streaming tool turn.',
+        ));
+      }
+      if (parsed.data.stream) {
+        return errorResponse(new UnsupportedFeature('Tool emulation supports non-streaming requests only; send "stream": false.'));
+      }
     }
 
     const { model, stream } = parsed.data;
     const conversationId = sanitizeConversationId(parsed.data.conversation_id ?? c.req.header('x-conversation-id') ?? undefined);
     const profileHeader = c.req.header('x-profile');
     const profile = profileHeader ? sanitizeProfile(profileHeader) : undefined;
-    const messages = normalizeMessages(parsed.data.messages);
     let provider;
     try {
       provider = resolveProvider(model);
@@ -230,6 +235,12 @@ export function createApp() {
     const id = `chatcmpl-${randomUUID()}`;
     const created = Math.floor(Date.now() / 1000);
     const requestId = c.get('requestId');
+    const emulatedTools = requestedTools?.length ? normalizeTools(requestedTools) : [];
+    if (requestedTools?.length && emulatedTools.length === 0) {
+      return errorResponse(new BadRequest('No usable tools: every tool needs function.name'));
+    }
+    const messages = normalizeMessages(parsed.data.messages);
+    if (emulatedTools.length) messages.unshift({ role: 'system', content: emulationInstruction(emulatedTools) });
     const queuedAt = Date.now();
     let startedAt: number | undefined;
     let firstTokenAt: number | undefined;
@@ -278,6 +289,22 @@ export function createApp() {
       }
       stopTimer();
       logCompletion('ok');
+      if (emulatedTools.length) {
+        const reply = parseToolReply(answer);
+        const toolCalls = reply.toolCalls?.map((call) => ({ id: `call_${randomUUID()}`, type: 'function' as const, function: call }));
+        return c.json({
+          id,
+          object: 'chat.completion',
+          created,
+          model,
+          choices: [{
+            index: 0,
+            message: toolCalls ? { role: 'assistant', content: null, tool_calls: toolCalls } : { role: 'assistant', content: reply.content ?? answer },
+            finish_reason: toolCalls ? 'tool_calls' : 'stop',
+          }],
+          usage: usageOf(messages, answer),
+        });
+      }
       return c.json({
         id,
         object: 'chat.completion',

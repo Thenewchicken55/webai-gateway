@@ -87,7 +87,7 @@ console.log(result.choices[0].message.content);
 - Replies are the DOM converted to light markdown (code fences, lists, bold, links), not just visible text.
 - `usage` is a chars/4 estimate; web UIs report none.
 - `temperature`, `max_tokens` and images are ignored (images become a placeholder).
-- Tool/function calling is not supported: a request with `tools` or `functions` is rejected with `400 unsupported_feature` instead of silently returning prose. Use a text or whole-file edit mode.
+- Tool/function calling is off by default: a request with `tools` or `functions` is rejected with `400 unsupported_feature`. With `TOOL_EMULATION=true` the gateway adds the tool definitions to the prompt, accepts one JSON-encoded tool call in a **non-streaming** reply, and returns it as OpenAI `tool_calls` (`finish_reason: "tool_calls"`). This is prompt-based best effort, not a real function API; streaming with tools stays rejected.
 - Queue-full and rate-limit responses (429) include `Retry-After`.
 
 ## Errors
@@ -135,6 +135,7 @@ LOG_LEVEL=info                       # silent turns request logs off
 MAX_REQUESTS_PER_BROWSER=200         # recycle each profile's browser after N requests (0 disables)
 CONVERSATION_TTL_MS=1800000          # close an idle conversation page after 30 min
 MAX_CONVERSATIONS=8                  # LRU cap across providers
+TOOL_EMULATION=false                 # one-turn tool_calls emulation (non-streaming)
 CONFIG_FILE=./gateway.config.json
 ```
 

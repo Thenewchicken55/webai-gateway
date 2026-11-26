@@ -120,7 +120,7 @@ Each profile has its own browser and cookie jar under `playwright-profile/<provi
 
 | HTTP | code | what to do |
 |---|---|---|
-| 400 | `unsupported_feature` | the client sent `tools`/`functions`; use a text or whole-file edit mode |
+| 400 | `unsupported_feature` | the client sent `tools`/`functions`; use a text or whole-file edit mode, or set `TOOL_EMULATION=true` for one-turn, non-streaming emulation |
 | 503 | `needs_login` | `bun run login <provider>` |
 | 503 | `needs_human` | solve the captcha/Cloudflare challenge yourself in a headed login window |
 | 429 | `queue_full` | wait; requests to one provider are queued and delayed |
@@ -146,6 +146,7 @@ LOG_LEVEL=info
 MAX_REQUESTS_PER_BROWSER=200
 CONVERSATION_TTL_MS=1800000
 MAX_CONVERSATIONS=8
+TOOL_EMULATION=false
 API_KEY=change-me
 API_KEY_FILE=./config/api_key
 CONFIG_FILE=./gateway.config.json

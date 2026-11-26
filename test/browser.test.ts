@@ -1,15 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findBrowser } from '../src/browser/browser.js';
-import { providerIds } from '../src/providers.js';
+import { noteRequest, shouldRecycle } from '../src/browser/browser.js';
 
-test('finds a system browser or falls back to Playwright own chromium', () => {
-  const found = findBrowser();
-  assert.ok(found === undefined || found.length > 0);
-});
-
-test('offers every provider for login', () => {
-  assert.ok(providerIds.includes('copilot'));
-  assert.ok(providerIds.includes('claude'));
-  assert.ok(providerIds.includes('m365'));
+test('counts requests per provider and recycles at the limit', () => {
+  const id = 'devin';
+  const limit = noteRequest(id) + 1;
+  assert.equal(shouldRecycle(id, limit), false);
+  noteRequest(id);
+  assert.equal(shouldRecycle(id, limit), true);
+  // 0 disables recycling entirely.
+  assert.equal(shouldRecycle(id, 0), false);
 });

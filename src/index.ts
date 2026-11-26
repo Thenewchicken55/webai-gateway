@@ -1,7 +1,8 @@
 import { serve } from '@hono/node-server';
-import { closeAll, login } from './browser/browser.js';
+import { closeAll, findBrowser, login } from './browser/browser.js';
 import { captureProvider, checkProvider, selectorReport } from './browser/web-ai.js';
 import { config, enabledProviderIds, writeApiKeyFile } from './config.js';
+import { logEvent } from './log.js';
 import { providerIds, providers, resolveProvider } from './providers.js';
 import { createApp } from './server/routes.js';
 
@@ -12,8 +13,41 @@ const fail = (message: string) => {
 };
 
 if (command === 'serve') {
-  serve({ fetch: createApp().fetch, hostname: config.host, port: config.port }, (info) => {
-    console.log(`webai-gateway listening on http://${info.address}:${info.port} (models: ${enabledProviderIds().join(', ')})`);
+  let browserPath: string | undefined;
+  try {
+    browserPath = findBrowser();
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+
+  const app = createApp();
+  const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
+    console.log(`webai-gateway listening on http://${info.address}:${info.port}`);
+    console.log(`models: ${enabledProviderIds().join(', ')}`);
+    console.log(`browser: ${browserPath ?? "Playwright's bundled Chromium"}`);
+    console.log(`profiles: ${config.profileDir}  debug: ${config.debugDir}  auth: ${config.apiKey ? 'required' : 'disabled'}`);
+  });
+
+  server.on('error', (error: Error) => {
+    if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+      fail(`Port ${config.port} is already in use. Stop the other process or start with PORT=8788 bun start.`);
+    } else {
+      fail(error.message);
+    }
+    process.exit(1);
+  });
+
+  const shutdown = async (signal: NodeJS.Signals) => {
+    logEvent({ event: 'shutdown', signal });
+    await closeAll();
+    process.exit(0);
+  };
+  process.once('SIGINT', () => {
+    void shutdown('SIGINT');
+  });
+  process.once('SIGTERM', () => {
+    void shutdown('SIGTERM');
   });
 } else if (command === 'login') {
   try {

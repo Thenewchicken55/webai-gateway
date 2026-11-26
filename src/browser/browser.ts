@@ -11,6 +11,9 @@ import { resolveProvider, type ProviderId } from '../providers.js';
  * providers run at the same time.
  */
 const contexts = new Map<ProviderId, Promise<BrowserContext>>();
+const requestCounts = new Map<ProviderId, number>();
+/** Guards the close listener: a deliberate release must not clear a newer context. */
+const epochs = new Map<ProviderId, number>();
 
 export function findBrowser(): string | undefined {
   if (config.executablePath) {
@@ -46,14 +49,22 @@ export function providerProfileDir(id: ProviderId): string {
   return dir;
 }
 
-async function launch(id: ProviderId): Promise<BrowserContext> {
+async function launch(id: ProviderId, epoch: number): Promise<BrowserContext> {
   const executablePath = findBrowser();
   try {
-    return await chromium.launchPersistentContext(providerProfileDir(id), {
+    const context = await chromium.launchPersistentContext(providerProfileDir(id), {
       headless: providerConfig(id).headless,
       ...(executablePath ? { executablePath } : {}),
       viewport: { width: 1280, height: 900 },
     });
+    // A crash closes the context without our asking; forget it so the next
+    // request relaunches instead of reusing a dead browser.
+    context.on('close', () => {
+      if (epochs.get(id) !== epoch) return;
+      contexts.delete(id);
+      requestCounts.delete(id);
+    });
+    return context;
   } catch (error) {
     const detail = error instanceof Error ? error.message.split('\n')[0] : String(error);
     throw new Error(`${detail}. Install Chrome/Chromium, or set BROWSER_EXECUTABLE_PATH to its executable.`);
@@ -63,11 +74,30 @@ async function launch(id: ProviderId): Promise<BrowserContext> {
 export function getContext(id: ProviderId): Promise<BrowserContext> {
   let promise = contexts.get(id);
   if (!promise) {
-    promise = launch(id);
+    const epoch = (epochs.get(id) ?? 0) + 1;
+    epochs.set(id, epoch);
+    requestCounts.set(id, 0);
+    promise = launch(id, epoch);
     contexts.set(id, promise);
-    promise.catch(() => contexts.delete(id));
+    promise.catch(() => {
+      if (epochs.get(id) === epoch) {
+        contexts.delete(id);
+        requestCounts.delete(id);
+      }
+    });
   }
   return promise;
+}
+
+/** Counts a request served by this profile (used for periodic recycling). */
+export function noteRequest(id: ProviderId): number {
+  const count = (requestCounts.get(id) ?? 0) + 1;
+  requestCounts.set(id, count);
+  return count;
+}
+
+export function shouldRecycle(id: ProviderId, limit = providerConfig(id).maxRequestsPerBrowser): boolean {
+  return limit > 0 && (requestCounts.get(id) ?? 0) >= limit;
 }
 
 export async function getPage(id: ProviderId): Promise<Page> {
@@ -99,6 +129,9 @@ export async function releaseBrowser(id: ProviderId): Promise<void> {
   const promise = contexts.get(id);
   if (!promise) return;
   contexts.delete(id);
+  requestCounts.delete(id);
+  // Bump the epoch so the context's own close listener ignores this release.
+  epochs.set(id, (epochs.get(id) ?? 0) + 1);
   try {
     const context = await promise;
     await context.close();

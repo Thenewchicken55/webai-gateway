@@ -1,11 +1,13 @@
 import { providerConfig } from './config.js';
-import { QueueFull, abortError } from './errors.js';
+import { GatewayError, QueueFull, abortError } from './errors.js';
 import { SerialQueue } from './queue.js';
 import type { ProviderConfig } from './providers.js';
 import type { ChatMessage } from './prompt.js';
 import { completeWithProvider, type CompletionOptions } from './browser/web-ai.js';
 
 export type RunOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void; onStart?: () => void };
+
+export type RunRecord = { at: number; ok: boolean; ms: number; code?: string };
 
 type CompleteFn = (provider: ProviderConfig, messages: ChatMessage[], options: CompletionOptions) => Promise<string>;
 
@@ -21,6 +23,22 @@ export class ProviderRunner {
   lastEnd = 0;
   lastError?: string;
   lastOk?: number;
+  private readonly records: RunRecord[] = [];
+
+  /** Last 20 results, newest last (shown by /debug/sites). */
+  get recent(): RunRecord[] {
+    return [...this.records];
+  }
+
+  private record(ok: boolean, startedAt: number, error?: unknown): void {
+    this.records.push({
+      at: Date.now(),
+      ok,
+      ms: Date.now() - startedAt,
+      ...(ok ? {} : { code: error instanceof GatewayError ? error.code : 'server_error' }),
+    });
+    if (this.records.length > 20) this.records.shift();
+  }
 
   constructor(
     readonly provider: ProviderConfig,
@@ -51,13 +69,16 @@ export class ProviderRunner {
       this.busy = true;
       // The generation timeout starts here, not while the request is queued.
       options.onStart?.();
+      const startedAt = Date.now();
       try {
         const answer = await this.complete(this.provider, messages, options);
         this.lastOk = Date.now();
         this.lastError = undefined;
+        this.record(true, startedAt);
         return answer;
       } catch (error) {
         this.lastError = error instanceof Error ? error.message : String(error);
+        this.record(false, startedAt, error);
         throw error;
       } finally {
         this.busy = false;

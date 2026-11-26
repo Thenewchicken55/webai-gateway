@@ -2,8 +2,9 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { z } from 'zod';
-import { config, providerConfig } from '../config.js';
+import { config, providerConfig, refreshConfig } from '../config.js';
 import { BadRequest, GatewayError, SiteDisabled, UnsupportedFeature } from '../errors.js';
+import { logEvent, newRequestId } from '../log.js';
 import { estimateTokens, type ChatMessage } from '../prompt.js';
 import { providers, resolveProvider, type ProviderId } from '../providers.js';
 import { ProviderRunner } from '../runner.js';
@@ -135,8 +136,22 @@ class DeltaChannel {
   }
 }
 
+type AppEnv = { Variables: { requestId: string } };
+
 export function createApp() {
-  const app = new Hono();
+  const app = new Hono<AppEnv>();
+  app.use('*', async (c, next) => {
+    refreshConfig();
+    const requestId = (c.req.header('x-request-id') ?? '').trim().slice(0, 64) || newRequestId();
+    c.set('requestId', requestId);
+    const started = Date.now();
+    await next();
+    if (c.res) {
+      c.res.headers.set('x-request-id', requestId);
+      logEvent({ event: 'request', id: requestId, method: c.req.method, path: c.req.path, status: c.res.status, ms: Date.now() - started });
+    }
+  });
+
   const runners = new Map<ProviderId, ProviderRunner>();
   for (const provider of Object.values(providers)) {
     if (providerConfig(provider.id).enabled) runners.set(provider.id, new ProviderRunner(provider));
@@ -209,15 +224,34 @@ export function createApp() {
 
     const id = `chatcmpl-${randomUUID()}`;
     const created = Math.floor(Date.now() / 1000);
+    const requestId = c.get('requestId');
+    const queuedAt = Date.now();
+    let startedAt: number | undefined;
+    let firstTokenAt: number | undefined;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Only the provider work is timed; queueing behind other requests is not.
     const startTimer = () => {
+      startedAt ??= Date.now();
       timer ??= setTimeout(() => controller.abort(), config.requestTimeoutMs);
     };
     const stopTimer = () => {
       if (timer) clearTimeout(timer);
       timer = undefined;
+    };
+    const logCompletion = (outcome: 'ok' | 'error', extra: Record<string, unknown> = {}) => {
+      logEvent({
+        event: 'completion',
+        id: requestId,
+        site: provider.id,
+        model,
+        stream,
+        queue_ms: startedAt ? startedAt - queuedAt : null,
+        first_token_ms: startedAt && firstTokenAt ? firstTokenAt - startedAt : null,
+        ms: startedAt ? Date.now() - startedAt : null,
+        outcome,
+        ...extra,
+      });
     };
     c.req.raw.signal.addEventListener('abort', () => controller.abort(), { once: true });
 
@@ -227,9 +261,11 @@ export function createApp() {
         answer = await runner.run(messages, { signal: controller.signal, onStart: startTimer });
       } catch (error) {
         stopTimer();
+        logCompletion('error', { code: error instanceof GatewayError ? error.code : 'server_error' });
         return errorResponse(error, controller.signal.aborted);
       }
       stopTimer();
+      logCompletion('ok');
       return c.json({
         id,
         object: 'chat.completion',
@@ -246,20 +282,26 @@ export function createApp() {
       job = runner.run(messages, {
         signal: controller.signal,
         onStart: startTimer,
-        onDelta: (delta) => channel.push(delta),
+        onDelta: (delta) => {
+          firstTokenAt ??= Date.now();
+          channel.push(delta);
+        },
       });
     } catch (error) {
       stopTimer();
+      logCompletion('error', { code: error instanceof GatewayError ? error.code : 'server_error' });
       return errorResponse(error);
     }
     job.then(
       () => {
         channel.end();
         stopTimer();
+        logCompletion('ok');
       },
       (error) => {
         channel.end(error);
         stopTimer();
+        logCompletion('error', { code: error instanceof GatewayError ? error.code : 'server_error' });
       },
     );
 
@@ -315,6 +357,7 @@ export function createApp() {
     last_error: runner.lastError ?? null,
     last_ok: runner.lastOk ?? null,
     min_delay_ms: runner.minDelayMs,
+    recent: runner.recent,
   }]))));
 
   app.post('/debug/:site/check', async (c) => {

@@ -56,3 +56,18 @@ test('continues after a failed job and records the error', async () => {
   assert.equal(await runner.run(user('fine')), 'ok');
   assert.equal(runner.lastError, undefined);
 });
+
+test('records recent results for /debug/sites', async () => {
+  const runner = new ProviderRunner(providers.copilot, async (_provider, messages) => {
+    if (messages[0].content === 'boom') throw new Error('expected');
+    return 'ok';
+  }, { minDelayMs: 0, maxQueue: 4 });
+
+  await runner.run(user('a'));
+  await assert.rejects(runner.run(user('boom')), /expected/);
+  assert.equal(runner.recent.length, 2);
+  assert.equal(runner.recent[0].ok, true);
+  assert.equal(runner.recent[1].ok, false);
+  assert.equal(runner.recent[1].code, 'server_error');
+  assert.ok(runner.recent[1].ms >= 0);
+});

@@ -3,6 +3,13 @@ import assert from 'node:assert/strict';
 import { createApp } from '../src/server/routes.js';
 import { config } from '../src/config.js';
 
+test('generates and echoes request ids', async () => {
+  const generated = await createApp().request('/health');
+  assert.match(generated.headers.get('x-request-id') ?? '', /^req_[0-9a-f]{20}$/);
+  const echoed = await createApp().request('/health', { headers: { 'x-request-id': 'client-123' } });
+  assert.equal(echoed.headers.get('x-request-id'), 'client-123');
+});
+
 test('reports health', async () => {
   const response = await createApp().request('/health');
   assert.equal(response.status, 200);

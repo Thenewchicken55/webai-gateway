@@ -129,6 +129,8 @@ MAX_MESSAGES=128
 MAX_MESSAGE_CHARS=200000
 COMPOSER_MAX_CHARS=8000
 DEBUG_DIR=./debug
+LOG_LEVEL=info                       # silent turns request logs off
+MAX_REQUESTS_PER_BROWSER=200         # recycle each profile's browser after N requests (0 disables)
 CONFIG_FILE=./gateway.config.json
 ```
 
@@ -147,6 +149,8 @@ Per-site settings and selector overrides go in `gateway.config.json` (git-ignore
 ```
 
 Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`.
+
+`gateway.config.json` is re-read when its modification time changes, so edits apply on the next request without a restart. Every response carries an `x-request-id` (or echoes the one you send), and each request writes one JSON log line with `queue_ms`, `first_token_ms` and `ms` — never message content. Set `LOG_LEVEL=silent` to turn that off. `/debug/sites` also shows the last 20 results per provider.
 
 ## CLI
 

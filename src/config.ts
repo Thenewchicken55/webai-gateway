@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { providerIds, providers, type ProviderConfig, type ProviderId, type ProviderSelectors } from './providers.js';
 
@@ -24,6 +24,8 @@ export type ProviderSettings = {
   /** Text unchanged for this long (and no stop button) means the reply is done. */
   settleMs: number;
   pollMs: number;
+  /** Recycle the browser after this many requests (0 disables). */
+  maxRequestsPerBrowser: number;
   selectors: ProviderSelectors;
 };
 
@@ -43,6 +45,29 @@ const readOverrides = (file: string): Record<string, ProviderOverride> => {
 };
 
 const overrides = readOverrides(configFile);
+let overridesMtime = (() => {
+  try {
+    return statSync(configFile).mtimeMs;
+  } catch {
+    return 0;
+  }
+})();
+
+/** Re-read gateway.config.json when it changes, without a restart. */
+export function refreshConfig(): void {
+  let mtime = 0;
+  try {
+    mtime = statSync(configFile).mtimeMs;
+  } catch {
+    mtime = 0;
+  }
+  if (mtime === overridesMtime) return;
+  overridesMtime = mtime;
+  const next = readOverrides(configFile);
+  for (const key of Object.keys(overrides)) delete overrides[key];
+  Object.assign(overrides, next);
+  settingsCache.clear();
+}
 
 const readSecret = (file: string): string | undefined => {
   try {
@@ -70,6 +95,7 @@ export const config = {
   maxMessageChars: positiveInt(process.env.MAX_MESSAGE_CHARS, 200_000),
   composerMaxChars: positiveInt(process.env.COMPOSER_MAX_CHARS, 8_000),
   debugDir: path.resolve(process.env.DEBUG_DIR ?? './debug'),
+  logLevel: (process.env.LOG_LEVEL ?? 'info').toLowerCase() === 'silent' ? 'silent' as const : 'info' as const,
 };
 
 function buildSelectors(base: ProviderSelectors, override: Partial<ProviderSelectors> = {}): ProviderSelectors {
@@ -101,6 +127,7 @@ export function providerConfig(id: ProviderId): ProviderSettings {
     maxResponseMs: override.maxResponseMs ?? config.requestTimeoutMs,
     settleMs: override.settleMs ?? 2_500,
     pollMs: override.pollMs ?? 250,
+    maxRequestsPerBrowser: override.maxRequestsPerBrowser ?? positiveInt(process.env.MAX_REQUESTS_PER_BROWSER, 200),
     selectors: providerSelectors(providers[id]),
   };
   settingsCache.set(id, settings);

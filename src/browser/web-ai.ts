@@ -4,7 +4,7 @@ import { AdapterError, Cancelled, GatewayError, NeedsHuman, NeedsLogin, RateLimi
 import { flattenMessages, type ChatMessage } from '../prompt.js';
 import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '../providers.js';
 import { captureArtifacts } from './debug.js';
-import { getPage, releaseBrowser } from './browser.js';
+import { getPage, noteRequest, releaseBrowser, shouldRecycle } from './browser.js';
 import { extractMarkdownLast } from './markdown.js';
 
 export type CompletionOptions = { signal?: AbortSignal; onDelta?: (delta: string) => void };
@@ -319,6 +319,7 @@ export async function runChat(
 }
 
 export async function completeWithProvider(provider: ProviderConfig, messages: ChatMessage[], options: CompletionOptions = {}): Promise<string> {
+  noteRequest(provider.id);
   try {
     if (options.signal?.aborted) throw abortError();
     const page = await getPage(provider.id);
@@ -337,6 +338,8 @@ export async function completeWithProvider(provider: ProviderConfig, messages: C
       `${provider.label}: unexpected failure (${detail})${artifacts ? ` [debug artifacts: ${artifacts}]` : ''}`,
       provider.id,
     );
+  } finally {
+    if (shouldRecycle(provider.id)) await releaseBrowser(provider.id);
   }
 }
 

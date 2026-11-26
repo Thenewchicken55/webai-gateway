@@ -117,6 +117,8 @@ MAX_MESSAGES=128
 MAX_MESSAGE_CHARS=200000
 COMPOSER_MAX_CHARS=8000
 DEBUG_DIR=./debug
+LOG_LEVEL=info
+MAX_REQUESTS_PER_BROWSER=200
 API_KEY=change-me
 API_KEY_FILE=./config/api_key
 CONFIG_FILE=./gateway.config.json
@@ -126,7 +128,7 @@ CONFIG_FILE=./gateway.config.json
 
 `COMPOSER_MAX_CHARS` caps what actually gets typed into the web composer, independent of `MAX_MESSAGE_CHARS`. Agentic clients attach a system prompt and tool schemas to every request; a consumer chat composer fails or hangs on tens of thousands of characters in one paste, so only the most recent content is sent and the oldest is dropped first. System instructions are preserved separately because clients like aider need them to parse the reply.
 
-`gateway.config.json` overrides per-site behavior and selectors without code edits:
+`gateway.config.json` overrides per-site behavior and selectors without code edits, and is re-read on change (no restart needed):
 
 ```json
 {

@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
-import { serve } from '@hono/node-server';
 import { closeAll, findBrowser, login } from './browser/browser.js';
 import { captureProvider, checkProvider, selectorReport } from './browser/web-ai.js';
 import { config, enabledProviderIds, writeApiKeyFile } from './config.js';
 import { closeConversations } from './conversations.js';
 import { logEvent } from './log.js';
 import { providerIds, providers, resolveProvider, type ProviderId } from './providers.js';
+import { listen } from './server/listen.js';
 import { createApp } from './server/routes.js';
 
 const version = (() => {
@@ -60,21 +60,20 @@ if (command === 'version' || command === '--version' || command === '-v') {
   }
 
   const app = createApp();
-  const server = serve({ fetch: app.fetch, hostname: config.host, port: config.port }, (info) => {
-    console.log(`webai-gateway ${version} listening on http://${info.address}:${info.port}`);
+  try {
+    const { url } = listen(app.fetch, config.host, config.port);
+    console.log(`webai-gateway ${version} listening on ${url}`);
     console.log(`models: ${enabledProviderIds().join(', ')}`);
     console.log(`browser: ${browserPath ?? "Playwright's bundled Chromium"}`);
     console.log(`profiles: ${config.profileDir}  debug: ${config.debugDir}  auth: ${config.auth.mode}`);
-  });
-
-  server.on('error', (error: Error) => {
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') {
       fail(`Port ${config.port} is already in use. Stop the other process or start with PORT=8788 bun start.`);
     } else {
-      fail(error.message);
+      fail(error instanceof Error ? error.message : String(error));
     }
     process.exit(1);
-  });
+  }
 
   const shutdown = async (signal: NodeJS.Signals) => {
     logEvent({ event: 'shutdown', signal });

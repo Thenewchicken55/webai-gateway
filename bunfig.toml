@@ -1,0 +1,8 @@
+# Never auto-install packages at run time. Without node_modules, Bun would
+# fetch the newest versions into its global cache, ignoring bun.lock and the
+# ranges in package.json; that produced "Cannot find module 'hono/ws'".
+# The preload stops early with "run bun install" instead.
+preload = ["./scripts/preflight.ts"]
+
+[install]
+auto = "disable"

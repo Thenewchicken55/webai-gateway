@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { config, providerConfig } from '../config.js';
+import { logEvent } from '../log.js';
 import { resolveProvider, type ProviderId } from '../providers.js';
 
 /**
@@ -88,9 +89,27 @@ async function launch(id: ProviderId, profile: string, epoch: number): Promise<B
     });
     return context;
   } catch (error) {
-    const detail = error instanceof Error ? error.message.split('\n')[0] : String(error);
-    throw new Error(`${detail}. Install Chrome/Chromium, or set BROWSER_EXECUTABLE_PATH to its executable.`);
+    const full = error instanceof Error ? error.message : String(error);
+    logEvent({
+      event: 'browser_launch_failed',
+      site: id,
+      profile,
+      executable: executablePath ?? 'bundled',
+      detail: full.replace(/ --[\w-]+(=\S*)?/g, '').slice(0, 1_500),
+    });
+    throw new Error(`${full.split('\n')[0]}. ${launchHint(full)}`);
   }
+}
+
+/** Turns Playwright's launch failures into the step that usually fixes them. */
+export function launchHint(message: string): string {
+  if (/ProcessSingleton|SingletonLock|profile.*in use|user data directory is already in use/i.test(message))
+    return 'The profile is open in another window (a `bun run login` window or another gateway); close it and retry.';
+  if (/Missing X server|\$DISPLAY|cannot open display/i.test(message))
+    return 'No display for a visible browser; set HEADLESS=true.';
+  if (/Executable doesn't exist|ENOENT|not found/i.test(message))
+    return 'Install Chrome/Chromium, run `bun run install-browser`, or set BROWSER_EXECUTABLE_PATH to its executable.';
+  return 'Install Chrome/Chromium, or set BROWSER_EXECUTABLE_PATH to its executable.';
 }
 
 export function getContext(id: ProviderId, profile = 'default'): Promise<BrowserContext> {

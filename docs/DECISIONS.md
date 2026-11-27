@@ -154,3 +154,16 @@ wait behind them.
 completion start mid-check. **Cost:** a debug call during traffic gets
 `400 site is busy` and must be retried.
 
+## D16 — Bun.serve, no Node HTTP adapter, no auto-install
+
+**Decision:** the server listens with `Bun.serve` (`src/server/listen.ts`,
+`idleTimeout: 0` so long silent turns are not cut). `@hono/node-server` was
+removed. `bunfig.toml` sets `install.auto = "disable"` and preloads
+`scripts/preflight.ts`.
+
+**Why:** Bun is the runtime (D2), so the Node adapter added a dependency and
+nothing else. On a checkout without `node_modules`, Bun's auto-install pulled
+`@hono/node-server@2.1.11`, ignoring the lockfile, and `bun start` crashed with
+`Cannot find module 'hono/ws'`. **Cost:** `src/index.ts serve` no longer runs
+under Node; it never did per D2.
+

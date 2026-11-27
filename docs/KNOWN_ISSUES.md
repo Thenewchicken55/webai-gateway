@@ -107,6 +107,18 @@ If a provider fails after headers are sent, the error is emitted as a final
 
 ## Environment issues
 
+### `Cannot find module 'hono/ws'` (fixed)
+
+Seen on a checkout with no `node_modules`: Bun 1.4.0's run-time auto-install
+ignored `bun.lock` and the `^1.13.7` range, fetched `@hono/node-server@2.1.11`
+into `~/.bun/install/cache`, and that build could not resolve `hono/ws` from
+the cache. Reproduced on the base branch and the PR branch. Fixes: the
+gateway now serves with `Bun.serve` (`src/server/listen.ts`), so
+`@hono/node-server` is gone; `bunfig.toml` disables auto-install and preloads
+`scripts/preflight.ts`, which says `bun install` when dependencies are
+missing; CI's `fresh-install` job runs a plain `bun install` with an empty
+cache on Linux and macOS, Bun 1.4.0 and latest.
+
 ### Homebrew Node is broken
 `node` fails with a missing `libsimdjson.33.dylib` while installed simdjson
 provides `.34`. Use Bun for everything (scripts already do). A working Node is

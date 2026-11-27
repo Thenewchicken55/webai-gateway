@@ -8,11 +8,14 @@
  * Options: --base http://127.0.0.1:8787 (default from HOST/PORT), --profile <name>.
  * Uses API_KEY (or the file named by API_KEY_FILE) when auth is on. Sends four
  * short prompts to the site, spaced by its minDelayMs. Every failed step prints
- * what to do next. Exit code 0 means all steps passed.
+ * what to do next. Exit code 0 means all steps passed. On failure it prints a
+ * diagnostic block (versions, gateway log, page state, artifact paths; no
+ * secrets) meant to be pasted whole into a bug report.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { artifactPaths, type FailedStep, renderDiagnostic } from './diagnostic.js';
 
 const args = process.argv.slice(2);
 const option = (name: string) => {
@@ -42,11 +45,16 @@ const headers: Record<string, string> = {
   ...(profile ? { 'x-profile': profile } : {}),
 };
 
-let failures = 0;
+const failed: FailedStep[] = [];
+const errorTexts: string[] = [];
+const extraArtifacts: (string | null | undefined)[] = [];
+let gatewayLog = '';
+let health: unknown;
 const report = (ok: boolean, step: string, detail: string, fix?: string) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${step}  ${detail}`);
   if (!ok) {
-    failures += 1;
+    failed.push({ step, detail, fix });
+    errorTexts.push(detail);
     if (fix) console.log(`      fix: ${fix}`);
   }
   return ok;
@@ -72,19 +80,76 @@ const reachable = async () => {
   }
 };
 
+const debugFetch = async (route: string, method = 'GET') => {
+  const response = await fetch(`${base}${route}`, { method, headers, signal: AbortSignal.timeout(90_000) });
+  const body = await asJson(response);
+  if (!response.ok) throw new Error(`HTTP ${response.status} ${errorOf(body).code ?? ''}`.trim());
+  return body;
+};
+
 let child: ChildProcess | undefined;
+const printDiagnostic = async () => {
+  let pageState: Record<string, unknown> | undefined;
+  let pageStateError: string | undefined;
+  const gatewayUp = await reachable();
+  if (gatewayUp && !failed.some((failure) => failure.step === 'models' || failure.step === 'start gateway')) {
+    try {
+      pageState = await debugFetch(`/debug/${provider}/selectors`);
+    } catch (error) {
+      pageStateError = String(error instanceof Error ? error.message : error);
+    }
+    try {
+      extraArtifacts.push((await debugFetch(`/debug/${provider}/capture`, 'POST')).path as string | null);
+    } catch {
+      /* the page may be gone; artifacts from the failure itself are still listed */
+    }
+  } else {
+    pageStateError = gatewayUp ? 'site not available' : 'gateway not reachable';
+  }
+  console.log(
+    renderDiagnostic({
+      root,
+      provider,
+      profile,
+      base,
+      startedGateway: Boolean(child),
+      health,
+      failures: failed,
+      gatewayLog,
+      pageState,
+      pageStateError,
+      artifacts: artifactPaths(errorTexts, extraArtifacts),
+      secrets: [apiKey],
+    }),
+  );
+};
+
 if (!(await reachable())) {
   console.log(`No gateway at ${base}; starting one with \`bun start\` for this run...`);
   const port = new URL(base).port || '8787';
   child = spawn(process.execPath, ['src/index.ts', 'serve'], {
     cwd: root,
     env: { ...process.env, PORT: port, HOST: new URL(base).hostname },
-    stdio: ['ignore', 'inherit', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  const tee = (stream: NodeJS.WriteStream) => (chunk: Buffer) => {
+    gatewayLog += chunk.toString();
+    if (gatewayLog.length > 200_000) gatewayLog = gatewayLog.slice(-100_000);
+    stream.write(chunk);
+  };
+  child.stdout?.on('data', tee(process.stdout));
+  child.stderr?.on('data', tee(process.stderr));
   const deadline = Date.now() + 30_000;
   while (!(await reachable())) {
     if (child.exitCode !== null || Date.now() > deadline) {
-      report(false, 'start gateway', `could not start on ${base}`, 'run `bun start` yourself and read its error');
+      report(
+        false,
+        'start gateway',
+        child.exitCode !== null ? `gateway exited with code ${child.exitCode}` : `no answer on ${base} within 30 s`,
+        'see the gateway log below; `bun install` fixes missing or mismatched packages',
+      );
+      child.kill('SIGTERM');
+      await printDiagnostic();
       process.exit(1);
     }
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -109,16 +174,19 @@ const fixFor = (code?: string) =>
       ? `solve the challenge in \`bun run login ${provider}\` yourself, then rerun`
       : code === 'adapter_error'
         ? `selectors may have drifted: \`bun run doctor ${provider}\` and see docs/SELECTORS.md`
-        : code === 'invalid_api_key' || code === 'auth_misconfigured'
-          ? 'export the same API_KEY / API_KEY_FILE the server uses'
-          : 'check the gateway log and debug/ artifacts';
+        : code === 'provider_timeout'
+          ? 'the site did not finish in time: is the reply still generating, or a dialog open? raise REQUEST_TIMEOUT_MS or look at the screenshot'
+          : code === 'invalid_api_key' || code === 'auth_misconfigured'
+            ? 'export the same API_KEY / API_KEY_FILE the server uses'
+            : 'check the gateway log and debug/ artifacts';
 
 try {
-  const health = await asJson(await fetch(`${base}/health`));
+  const healthBody = await asJson(await fetch(`${base}/health`));
+  health = healthBody;
   report(
-    health.status === 'ok',
+    healthBody.status === 'ok',
     'health',
-    JSON.stringify(health),
+    JSON.stringify(healthBody),
     'API_KEY_FILE is set but unreadable: run `bun run keygen` or unset it',
   );
 
@@ -137,11 +205,13 @@ try {
 
   const statusResponse = await fetch(`${base}/debug/${provider}/check`, { method: 'POST', headers });
   const status = await asJson(statusResponse);
+  if (typeof status.message === 'string') errorTexts.push(status.message);
+  extraArtifacts.push(status.debug as string | null | undefined);
   if (
     !report(
       status.status === 'ok',
       'signed in',
-      JSON.stringify(status.status ?? errorOf(status)),
+      `${JSON.stringify(status.status ?? errorOf(status))}${typeof status.message === 'string' ? ` (${status.message.slice(0, 300)})` : ''}`,
       fixFor(String(status.status)),
     )
   ) {
@@ -201,7 +271,7 @@ try {
   report(
     first.response.ok && second.response.ok && /41/.test(contentOf(secondBody)),
     'conversation keeps context',
-    `turns ${first.response.status}/${second.response.status}, ${JSON.stringify(contentOf(secondBody).slice(0, 40))}`,
+    `turns ${first.response.status}/${second.response.status}, ${second.response.ok ? JSON.stringify(contentOf(secondBody).slice(0, 40)) : JSON.stringify(errorOf(secondBody))}`,
     fixFor(errorOf(secondBody).code),
   );
   await fetch(`${base}/debug/conversations/${provider}/${conversation['x-conversation-id']}`, {
@@ -212,9 +282,11 @@ try {
   if (!(error instanceof Error && error.message === 'stop')) {
     report(false, 'gateway reachable', String(error), `is the gateway running at ${base}?`);
   }
-} finally {
-  if (child) child.kill('SIGTERM');
 }
 
-console.log(failures ? `\n${failures} step(s) failed for ${provider}` : `\nAll smoke steps passed for ${provider}`);
-process.exit(failures ? 1 : 0);
+if (failed.length) await printDiagnostic();
+if (child) child.kill('SIGTERM');
+console.log(
+  failed.length ? `\n${failed.length} step(s) failed for ${provider}` : `\nAll smoke steps passed for ${provider}`,
+);
+process.exit(failed.length ? 1 : 0);

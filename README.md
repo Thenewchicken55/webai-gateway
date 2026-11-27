@@ -22,6 +22,8 @@ bun run login copilot
 bun start
 ```
 
+Run `bun install` in the repo before anything else, and again after pulling changes to `package.json`. The repo turns off Bun's run-time auto-install (`bunfig.toml`): without `node_modules`, Bun would fetch the newest packages into its global cache, ignoring `bun.lock`, which is how `Cannot find module 'hono/ws'` happened. Now any `bun` command without `node_modules` stops and tells you to run `bun install`.
+
 `login` opens a **plain, non-automated Chrome window** on `playwright-profile/<provider>/` so Microsoft, Google and Cloudflare sign-in flows behave normally. Sign in with your own account, complete any challenge yourself, then close the window. The session is reused by Playwright and is git-ignored.
 
 Each provider has its own profile, so accounts are isolated and can run at the same time. Upgrading from the old shared profile layout means logging in once per provider you use.
@@ -211,7 +213,7 @@ Tests cover provider resolution and selector groups, prompt trimming, the per-si
 
 ## Smoke test against a real account
 
-After `bun run login <provider>`, run `bun run smoke <provider>` (for example `bun run smoke copilot`). It uses a running gateway or starts one, then checks health, models, that you are signed in, a non-stream reply, a streamed reply and a two-turn conversation: four short prompts in total. Each failed step prints what to do next; the exit code is 0 only when all pass. Options: `--base http://127.0.0.1:8787`, `--profile work`; it sends `API_KEY` (or the `API_KEY_FILE` key) when set.
+After `bun run login <provider>`, run `bun run smoke <provider>` (for example `bun run smoke copilot`). It uses a running gateway or starts one, then checks health, models, that you are signed in, a non-stream reply, a streamed reply and a two-turn conversation: four short prompts in total. Each failed step prints what to do next; the exit code is 0 only when all pass. When a step fails it also prints a diagnostic block (Bun/OS/dependency versions, the gateway's startup log, each failed step's error, which selectors matched on the page, and where debug artifacts were saved). Paste the whole block into an issue: it is redacted (no cookies, tokens or API keys; env vars are shown as set/unset; URLs lose their query), while the artifact files themselves stay on your machine. Options: `--base http://127.0.0.1:8787`, `--profile work`; it sends `API_KEY` (or the `API_KEY_FILE` key) when set.
 
 ## Deprecated code
 

@@ -74,6 +74,12 @@ and a missing key file. It is not part of `bun run test`.
 2. `browser` — install Playwright Chromium with deps, then run
    `test/adapters.test.ts` and `test/markdown.test.ts` explicitly.
 
+`fresh-install` is what an end user does: an empty Bun cache, `bun start`
+before installing (must say `bun install`), a plain `bun install` (lockfile
+not frozen), `bun start` answering `/health` and `/v1/models`, then
+`bun run e2e:mock`. It runs on ubuntu-latest and macos-latest with Bun 1.4.0
+and latest.
+
 ## Adding a test
 
 - Pure helper → new `test/<area>.test.ts`, `node:test`, `assert/strict`.

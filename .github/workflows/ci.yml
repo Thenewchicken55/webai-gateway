@@ -28,3 +28,39 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bunx playwright install --with-deps chromium
       - run: bun test --timeout 120000 test/adapters.test.ts test/markdown.test.ts
+
+  # What an end user does on a fresh clone: plain `bun install` (no frozen
+  # lockfile) with an empty Bun cache, then `bun start`. Catches dependency
+  # resolution breaks such as "Cannot find module 'hono/ws'" that frozen,
+  # cached installs hide.
+  fresh-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        bun: ['1.4.0', latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ matrix.bun }}
+      - name: Start with an empty Bun cache
+        run: rm -rf ~/.bun/install/cache
+      - name: Before install, bun start says to run bun install
+        run: |
+          if bun start > before.log 2>&1; then echo "bun start ran without node_modules"; cat before.log; exit 1; fi
+          cat before.log
+          grep -q 'bun install' before.log
+      - run: bun install
+      - name: Browser for the mock run
+        run: bunx playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+      - name: bun start answers /health and /v1/models
+        run: |
+          bun start > start.log 2>&1 &
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:8787/health && break; sleep 0.5; done
+          curl -fs http://127.0.0.1:8787/health | grep -q '"status":"ok"'
+          curl -fs http://127.0.0.1:8787/v1/models | grep -q '"id":"copilot"'
+          kill %1 || true
+          cat start.log
+      - run: bun run e2e:mock

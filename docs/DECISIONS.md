@@ -56,7 +56,8 @@ be automated at all; that is accepted.
 
 Profiles live in `playwright-profile/<provider>` (default) or
 `<provider>@<profile>`; contexts are keyed `provider::profile`. Login opens a
-plain Chrome window on the same directory.
+Playwright-driven Chrome window on the same directory with its automation flag
+removed.
 
 **Why:** account isolation, per-site headless, parallel providers, multiple
 accounts. **Cost:** one-time re-login per provider; profiles share the
@@ -166,4 +167,19 @@ nothing else. On a checkout without `node_modules`, Bun's auto-install pulled
 `@hono/node-server@2.1.11`, ignoring the lockfile, and `bun start` crashed with
 `Cannot find module 'hono/ws'`. **Cost:** `src/index.ts serve` no longer runs
 under Node; it never did per D2.
+
+## D17 — Login runs through Playwright, not plain Chrome
+
+A plain `chrome --user-data-dir` window writes cookies encrypted with the OS
+keychain, and Playwright cannot decrypt them. This was reproduced on macOS:
+Chrome stored the cookie in its database and Playwright read none from the same
+profile, while Playwright-written cookies survived a relaunch. Every login
+looked signed out. Login now launches a Playwright persistent context with
+`--enable-automation` removed, keeps the window open until the user presses
+Enter, verifies the page in that same context, and then closes it.
+
+**Why:** a session is only useful if the browser that serves requests can read
+it. **Cost:** sign-in sees a Playwright-driven window; removing the automation
+flag reduces obvious detection but does not guarantee every challenge passes.
+Manual challenge solving remains the fallback.
 

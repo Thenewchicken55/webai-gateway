@@ -75,16 +75,26 @@ export const providers: Record<ProviderId, ProviderConfig> = {
   copilot: define({
     id: 'copilot',
     label: 'Microsoft Copilot',
-    url: 'https://copilot.microsoft.com/',
-    hostSuffixes: ['copilot.microsoft.com'],
-    loginUrlPatterns: ['login\\.microsoftonline\\.com', 'login\\.live\\.com', '/oauth', '/signin', '/auth'],
+    // Microsoft redirects copilot.microsoft.com to copilot.com (301), and the
+    // session cookie lives on the new host. Both login and chat must use it.
+    url: 'https://copilot.com/',
+    hostSuffixes: ['copilot.com', 'copilot.microsoft.com'],
+    loginUrlPatterns: ['login\\.microsoftonline\\.com', 'login\\.live\\.com', '/login', '/oauth', '/signin', '/auth'],
     selectors: {
       input: ['textarea', '[contenteditable="true"]'],
       send: ['button[data-testid="submit-button"]', 'button[aria-label*="Submit" i]'],
       stop: ['button[data-testid="stop-button"]', 'button[aria-label*="Stop" i]'],
       assistant: ['[data-testid="ai-message"] .group\\/ai-message-item', '[data-testid="ai-message"]'],
-      loggedOut: ['a[href*="login.microsoftonline.com"]', 'a[href*="login.live.com"]', 'button[data-testid="sign-in"]'],
-      loggedIn: ['button[data-testid="user-avatar"]', 'button[aria-label*="Account" i]'],
+      loggedOut: [
+        'a[href*="/login"]',
+        'a[href*="login.microsoftonline.com"]',
+        'a[href*="login.live.com"]',
+        'button[data-testid="sign-in"]',
+        'button[data-testid="signin"]',
+        'a[data-testid="sign-in"]',
+        'a[aria-label*="Sign in" i]',
+      ],
+      loggedIn: ['button[data-testid="user-avatar"]', 'button[aria-label*="Account" i]', 'img[alt*="profile" i]'],
       errorBanner: ['[data-testid="error-message"]', '[role="alert"]'],
     },
   }),

@@ -1,10 +1,9 @@
 import { chromium, type BrowserContext, type Page } from 'playwright';
-import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { config, providerConfig } from '../config.js';
 import { logEvent } from '../log.js';
-import { resolveProvider, type ProviderId } from '../providers.js';
+import { resolveProvider, type ProviderConfig, type ProviderId } from '../providers.js';
 
 /**
  * One persistent profile per provider and account (profiles used to be shared).
@@ -215,21 +214,154 @@ export async function closeAll(): Promise<void> {
   await Promise.all([...contexts.keys()].map((key) => releaseKey(key)));
 }
 
-const waitForEnter = () =>
-  new Promise<void>((resolve) => {
-    if (!process.stdin.isTTY) return resolve();
-    const onData = () => {
+const waitForEnterOrClose = (context: BrowserContext) =>
+  new Promise<'entered' | 'closed'>((resolve) => {
+    if (!process.stdin.isTTY) return resolve('entered');
+    const finish = (value: 'entered' | 'closed') => {
       process.stdin.off('data', onData);
-      resolve();
+      resolve(value);
     };
+    const onData = () => finish('entered');
     process.stdin.once('data', onData);
     process.stdin.resume();
+    context.once('close', () => finish('closed'));
   });
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const firstLine = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split('\n')[0];
+const SIGN_IN_TITLE = /\b(sign|log)[\s-]?in\b/i;
+
+export type LoginSignals = {
+  url: string;
+  title: string;
+  inputVisible: boolean;
+  loggedInVisible: boolean;
+  loggedOutVisible: boolean;
+};
+
 /**
- * Login opens the profile in a *plain* Chrome window without Playwright's
- * automation flags, which is what makes Microsoft/Google/Cloudflare sign-in
- * flows behave normally. The profile is then reused by Playwright.
+ * Classifies the profile after the login window closes. Kept pure so the
+ * sign-in-wall rules are testable without a browser: a title like "Copilot |
+ * Sign in" or a visible login link means the session was not saved, while a
+ * composer or account menu proves it was.
+ */
+export function loginPageState(provider: ProviderConfig, signals: LoginSignals): 'ok' | 'login-wall' | 'pending' {
+  if (provider.loginUrlPatterns.some((pattern) => new RegExp(pattern, 'i').test(signals.url))) return 'login-wall';
+  // An account menu is definitive; a tab title or a stray sign-in link can lag.
+  if (signals.loggedInVisible) return 'ok';
+  if (signals.loggedOutVisible) return 'login-wall';
+  if (SIGN_IN_TITLE.test(signals.title)) return 'login-wall';
+  if (signals.inputVisible) return 'ok';
+  return 'pending';
+}
+
+async function anyVisible(page: Page, selectors: string[]): Promise<boolean> {
+  for (const selector of selectors) {
+    if (
+      await page
+        .locator(selector)
+        .first()
+        .isVisible()
+        .catch(() => false)
+    )
+      return true;
+  }
+  return false;
+}
+
+export type LoginCheck = { ok: true } | { ok: false; retry: boolean; detail: string };
+
+function loginDetail(signals: LoginSignals): string {
+  if (signals.loggedOutVisible) return `the sign-in wall is still visible at ${signals.url}`;
+  const title = signals.title ? ` (title: ${JSON.stringify(signals.title)})` : '';
+  return `the page is a sign-in page at ${signals.url}${title}`;
+}
+
+/**
+ * Waits for a composer or account menu. Sign-in redirects get a short grace
+ * period first, because the title can still say "Sign in" while the app loads.
+ */
+export async function waitForLogin(
+  page: Page,
+  provider: ProviderConfig,
+  waitMs = 20_000,
+  graceMs = 2_000,
+): Promise<LoginCheck> {
+  const startedAt = Date.now();
+  const deadline = startedAt + waitMs;
+  while (Date.now() < deadline) {
+    const signals: LoginSignals = {
+      url: page.url(),
+      title: await page.title().catch(() => ''),
+      inputVisible: await anyVisible(page, provider.selectors.input),
+      loggedInVisible: await anyVisible(page, provider.selectors.loggedIn),
+      loggedOutVisible: await anyVisible(page, provider.selectors.loggedOut),
+    };
+    const state = loginPageState(provider, signals);
+    if (state === 'ok') return { ok: true };
+    if (state === 'login-wall' && Date.now() - startedAt >= graceMs) {
+      return { ok: false, retry: false, detail: loginDetail(signals) };
+    }
+    await sleep(500);
+  }
+  return {
+    ok: false,
+    retry: false,
+    detail: `no composer or account menu appeared within ${Math.round(waitMs / 1000)}s at ${page.url()}`,
+  };
+}
+
+/** Reopens the saved profile and checks it is actually signed in. */
+async function verifySavedSession(
+  provider: ProviderConfig,
+  profile: string,
+  executable: string | undefined,
+): Promise<LoginCheck> {
+  const { readyTimeoutMs } = providerConfig(provider.id);
+  let context: BrowserContext;
+  try {
+    context = await chromium.launchPersistentContext(providerProfileDir(provider.id, profile), {
+      headless: true,
+      ...(executable ? { executablePath: executable } : {}),
+      viewport: { width: 1280, height: 900 },
+    });
+  } catch (error) {
+    // Most often the previous window has not released the profile yet.
+    return { ok: false, retry: true, detail: `could not open the saved profile (${firstLine(error)})` };
+  }
+
+  const waitMs = Math.min(Math.max(readyTimeoutMs, 10_000), 30_000);
+  try {
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(provider.url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+    return await waitForLogin(page, provider, waitMs);
+  } catch (error) {
+    return { ok: false, retry: false, detail: `could not check ${provider.url} (${firstLine(error)})` };
+  } finally {
+    await context.close().catch(() => undefined);
+  }
+}
+
+function loginFailure(provider: ProviderConfig, profile: string, detail: string): Error {
+  const suffix = profile === 'default' ? '' : ` ${profile}`;
+  const host = new URL(provider.url).hostname;
+  const moved =
+    provider.id === 'copilot'
+      ? ' Microsoft moved Copilot to copilot.com, so a session saved on copilot.microsoft.com is not reused.'
+      : '';
+  return new Error(
+    `${provider.label}: the saved profile is not signed in (${detail}).${moved}\n` +
+      `Requests would fail with needs_login. Run \`bun run login ${provider.id}${suffix}\` again, sign in at ${host} until the chat opens, then press Enter in the terminal (or close the window).`,
+  );
+}
+
+/**
+ * Login uses a Playwright-driven Chrome window with `--enable-automation`
+ * removed, not a plain `chrome --user-data-dir` process. Chrome encrypts its
+ * cookies with the OS keychain, and Playwright cannot decrypt those (verified
+ * on macOS: Chrome stored the cookie, Playwright read none), so a plain-Chrome
+ * session would always look signed out. One Playwright context also means the
+ * session is verified in the same cookie jar the gateway will use.
  *
  * The optional second argument selects an account profile (`bun run login
  * copilot work`), which requests then address with `x-profile: work`.
@@ -243,43 +375,46 @@ export async function login(providerName = 'copilot', profileName = 'default'): 
   console.log(`Opening ${provider.label} at ${provider.url}`);
   console.log(`Profile: ${dir}${profile === 'default' ? '' : ` (send x-profile: ${profile})`}`);
 
-  if (executable) {
-    console.log('Sign in there with your own account, complete any challenge, then CLOSE the window.');
-    const openedAt = Date.now();
-    const exitCode = await new Promise<number | null>((resolve, reject) => {
-      const child = spawn(
-        executable,
-        [
-          `--user-data-dir=${dir}`,
-          '--password-store=basic',
-          '--no-first-run',
-          '--no-default-browser-check',
-          '--new-window',
-          provider.url,
-        ],
-        { stdio: 'ignore' },
-      );
-      child.once('error', reject);
-      child.once('exit', (code) => resolve(code));
-    });
-    if (Date.now() - openedAt < 1_500) {
-      // Chrome handed off to an already-running instance; wait for the user instead.
-      console.log('Press Enter in this terminal once you have finished signing in.');
-      await waitForEnter();
-    }
-    console.log(`Browser closed (exit ${exitCode ?? 'unknown'}).`);
-  } else {
-    console.log('No system Chrome/Chromium found; falling back to a Playwright browser window.');
-    const context = await chromium.launchPersistentContext(dir, {
+  let context: BrowserContext;
+  try {
+    context = await chromium.launchPersistentContext(dir, {
       headless: false,
+      ...(executable ? { executablePath: executable } : {}),
+      ignoreDefaultArgs: ['--enable-automation'],
+      args: ['--disable-blink-features=AutomationControlled', '--no-first-run', '--no-default-browser-check'],
       viewport: { width: 1280, height: 900 },
     });
-    const page = context.pages()[0] ?? (await context.newPage());
-    await page.goto(provider.url, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
-    console.log('Sign in there, then press Enter in this terminal.');
-    await waitForEnter();
+  } catch (error) {
+    const detail = firstLine(error);
+    throw new Error(`Could not open a browser for ${provider.label}: ${detail}. ${launchHint(detail)}`);
+  }
+
+  const page = context.pages()[0] ?? (await context.newPage());
+  await page.goto(provider.url, { waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => undefined);
+  console.log(
+    'Sign in with your own account and complete any challenge yourself. Then press ENTER in this terminal while the window stays open, or close the window once the chat is visible.',
+  );
+
+  const outcome = await waitForEnterOrClose(context);
+  const waitMs = Math.min(Math.max(providerConfig(provider.id).readyTimeoutMs, 10_000), 30_000);
+  let result: LoginCheck;
+  if (outcome === 'closed') {
+    console.log('Browser closed; checking the saved profile in the background...');
+    result = await verifySavedSession(provider, profile, executable);
+    for (let attempt = 1; !result.ok && result.retry && attempt < 3; attempt++) {
+      await sleep(1_000);
+      result = await verifySavedSession(provider, profile, executable);
+    }
+  } else {
+    console.log('Checking the saved session...');
+    try {
+      result = await waitForLogin(page, provider, waitMs);
+    } catch (error) {
+      result = { ok: false, retry: false, detail: `could not read the login page (${firstLine(error)})` };
+    }
     await context.close().catch(() => undefined);
   }
 
-  console.log(`Session saved for ${provider.label} (${profile}). Verify with: bun run check ${provider.id}`);
+  if (!result.ok) throw loginFailure(provider, profile, result.detail);
+  console.log(`Session verified for ${provider.label} (${profile}). Verify with: bun run check ${provider.id}`);
 }

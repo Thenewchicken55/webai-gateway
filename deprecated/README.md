@@ -13,7 +13,7 @@ Both projects wrapped the same consumer chat web UIs behind an OpenAI-compatible
 | Python `webai-gateway` | TypeScript gateway now |
 |---|---|
 | `./webai serve` / FastAPI | `bun start` (Hono) |
-| `./webai login <site>` plain Chrome | `bun run login <provider>` (plain Chrome, same approach) |
+| `./webai login <site>` plain Chrome | `bun run login <provider>` (Playwright-driven Chrome; plain-Chrome cookies cannot be read by Playwright) |
 | `./webai check` / `doctor` | `bun run check` / `bun run doctor` |
 | `./webai keygen`, `config/api_key` mode 600 | `bun run keygen`, `API_KEY_FILE` |
 | `webai/<site>` model ids | accepted as a prefix (`webai/gemini`, `webai/claude`, ...) |

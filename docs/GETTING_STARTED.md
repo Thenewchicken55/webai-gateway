@@ -32,7 +32,9 @@ BROWSER_EXECUTABLE_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google C
 bun run login copilot
 ```
 
-This opens a **plain, non-automated** Chrome window using `playwright-profile/copilot/`. Because Playwright's automation flags are not set, Microsoft, Google and Cloudflare sign-in flows work normally. Sign in manually, solve any captcha yourself, then **close the window**. Cookies stay in that provider's profile directory, which is git-ignored.
+This opens a **Chrome window driven by Playwright with its automation flag removed** using `playwright-profile/copilot/`. It is the same browser and cookie jar the gateway uses, so the session can be read back; Chrome's own keychain-encrypted cookies cannot be decrypted by Playwright. Sign in manually, solve any captcha yourself, then press **Enter in the terminal** while the window stays open (or close the window once the chat is visible). Cookies stay in that provider's profile directory, which is git-ignored.
+
+Copilot now lives at `copilot.com` (Microsoft redirects `copilot.microsoft.com` there). The login command opens the current address and verifies the session in the same window. If it still sees a sign-in page it exits 1 and asks you to sign in again; it never reports a session it could not confirm.
 
 Other providers are independent:
 

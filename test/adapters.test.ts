@@ -8,7 +8,7 @@ import { AdapterError, NeedsHuman, NeedsLogin, RateLimited, ResponseTimeout, Str
 import { buildProviderSettings } from '../src/config.js';
 import { runChat, runTurn, type ChatRuntime } from '../src/browser/web-ai.js';
 import { writeArtifacts } from '../src/browser/debug.js';
-import { findBrowser } from '../src/browser/browser.js';
+import { findBrowser, waitForLogin } from '../src/browser/browser.js';
 import type { ProviderConfig, ProviderSelectors } from '../src/providers.js';
 
 declare const Bun: {
@@ -252,6 +252,19 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
         () => runChat(page, mockProvider(`${base}/chat?mode=wall`), runtimeWith(), [{ role: 'user', content: 'hi' }]),
         (error: unknown) => error instanceof NeedsLogin && error.code === 'needs_login' && error.status === 503,
       );
+      await page.close();
+    }
+
+    // Login verification used by `bun run login`: same selectors, real page.
+    {
+      const page = await context.newPage();
+      const provider = mockProvider(`${base}/chat?mode=stream`);
+      await page.goto(`${base}/chat?mode=stream`, { waitUntil: 'domcontentloaded' });
+      assert.deepEqual(await waitForLogin(page, provider, 2_000, 0), { ok: true });
+      await page.goto(`${base}/chat?mode=wall`, { waitUntil: 'domcontentloaded' });
+      const wall = await waitForLogin(page, provider, 2_000, 0);
+      assert.equal(wall.ok, false);
+      if (!wall.ok) assert.match(wall.detail, /sign-in wall/);
       await page.close();
     }
 

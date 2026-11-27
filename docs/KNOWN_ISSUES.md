@@ -1,6 +1,6 @@
 # Known issues
 
-Verified gaps as of `0.4.0`. Each item says what is wrong, the impact, and the
+Verified gaps as of `0.4.1`. Each item says what is wrong, the impact, and the
 workaround or next step. Nothing here is a security bypass; the hard limits in
 `CONVENTIONS.md` still apply.
 
@@ -23,6 +23,17 @@ observed being closed and relaunched under load at the request limit.
 - Impact: a bug in recycling would show up as slow first requests or a closed
   browser mid-conversation.
 - Workaround: set `MAX_REQUESTS_PER_BROWSER` low and watch `/debug/sites`.
+
+## Site changes
+
+### Copilot moved to copilot.com
+Microsoft 301-redirects `copilot.microsoft.com` to `copilot.com`, and the
+session cookie is set on the new host. Chat and login both use `copilot.com`
+now, and `login` verifies the session before reporting success. A profile signed in
+before the move still holds only the old host's cookies, so it shows a sign-in
+page; sign in once more through `bun run login copilot`. The legacy host stays
+in `hostSuffixes` only so the redirect itself is not mistaken for a foreign
+host.
 
 ## Features with sharp edges
 

@@ -21,11 +21,13 @@ Task guides:
 
 ## Status
 
-Version `0.4.0`. Milestones 1–4 are implemented and tested against a mock chat
+Version `0.4.1`. Milestones 1–4 are implemented and tested against a mock chat
 page: typed errors, queues, profiles, conversations, model picker, tool
-emulation, logging/shutdown, debug artifacts, CLI, Biome. The Python gateway
-lives under [`../deprecated/webai-gateway/`](../deprecated/webai-gateway/) and
-is not maintained.
+emulation, logging/shutdown, debug artifacts, CLI, Biome. Copilot now follows
+Microsoft's move to `copilot.com`, and `login` verifies the saved session
+instead of assuming the window closed successfully. The Python gateway lives
+under [`../deprecated/webai-gateway/`](../deprecated/webai-gateway/) and is not
+maintained.
 
 The one thing **not** verified is a real signed-in provider: selectors,
 streaming and login detection are best-effort until someone runs

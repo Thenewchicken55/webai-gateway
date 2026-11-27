@@ -24,7 +24,9 @@ bun start
 
 Run `bun install` in the repo before anything else, and again after pulling changes to `package.json`. The repo turns off Bun's run-time auto-install (`bunfig.toml`): without `node_modules`, Bun would fetch the newest packages into its global cache, ignoring `bun.lock`, which is how `Cannot find module 'hono/ws'` happened. Now any `bun` command without `node_modules` stops and tells you to run `bun install`.
 
-`login` opens a **plain, non-automated Chrome window** on `playwright-profile/<provider>/` so Microsoft, Google and Cloudflare sign-in flows behave normally. Sign in with your own account, complete any challenge yourself, then close the window. The session is reused by Playwright and is git-ignored.
+`login` opens a **Chrome window driven by Playwright with its automation flag removed** on `playwright-profile/<provider>/`. That is the same browser and cookie jar the gateway uses, so the session can actually be read back; Chrome's own keychain-encrypted cookies cannot be read by Playwright. Sign in with your own account, complete any challenge yourself, then press Enter in the terminal (or close the window once the chat is visible). The profile is git-ignored.
+
+`login` then verifies the session in that same window, so it exits 1 instead of printing "Session saved" when the profile is still signed out. Microsoft now redirects `copilot.microsoft.com` to `copilot.com`; a profile signed in on the old host has to sign in once more on the new one.
 
 Each provider has its own profile, so accounts are isolated and can run at the same time. Upgrading from the old shared profile layout means logging in once per provider you use.
 
@@ -39,7 +41,7 @@ bun run check copilot
 
 | Model id | Aliases | Site |
 |---|---|---|
-| `copilot` | `microsoft-copilot`, `bing` | copilot.microsoft.com |
+| `copilot` | `microsoft-copilot`, `bing` | copilot.com (redirects from copilot.microsoft.com) |
 | `m365` | `ms365`, `microsoft-365`, `copilot-enterprise`, `copilot-chat`, `enterprise` | m365.cloud.microsoft (work/school account) |
 | `chatgpt` | `gpt`, `openai` | chatgpt.com |
 | `claude` | `anthropic` | claude.ai |
@@ -169,7 +171,7 @@ Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `lo
 
 ```bash
 bun start                          # serve on 127.0.0.1:8787
-bun run login copilot              # plain Chrome window on the default profile
+bun run login copilot              # Playwright-driven Chrome, automation flag off
 bun run login copilot work         # sign in a second account, used with x-profile: work
 bun run check [provider...]        # login/status probe, exit 1 if any provider is not ok
 bun run doctor claude              # status + per-selector report + screenshot/DOM artifacts

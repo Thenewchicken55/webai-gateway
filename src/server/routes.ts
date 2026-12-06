@@ -11,7 +11,7 @@ import { estimateTokens, type ChatMessage } from '../prompt.js';
 import { providerIds, providers, resolveProvider, type ProviderConfig, type ProviderId } from '../providers.js';
 import { ProviderRunner, type CompleteFn } from '../runner.js';
 import { captureProvider, checkProvider, selectorReport } from '../browser/web-ai.js';
-import { isBrowserOpen, releaseProvider, sanitizeProfile } from '../browser/browser.js';
+import { isBrowserOpen, releaseBrowser, releaseProvider, sanitizeProfile } from '../browser/browser.js';
 import type { CompletionChunk, OpenAIError } from './types.js';
 
 const contentPartSchema = z.object({ type: z.string().optional(), text: z.string().optional() }).passthrough();
@@ -112,6 +112,12 @@ function errorResponse(error: unknown, aborted = false) {
     500,
   );
 }
+
+/** `?profile=` or `x-profile` selects an account for page-touching debug calls. */
+const diagnosticProfile = (c: Context): string | undefined => {
+  const raw = c.req.query('profile') ?? c.req.header('x-profile');
+  return raw?.trim() ? sanitizeProfile(raw) : undefined;
+};
 
 const sameSecret = (a: string, b: string) => {
   const left = Buffer.from(a);
@@ -264,14 +270,14 @@ export function createApp(options: AppOptions = {}) {
   app.onError((error) => errorResponse(error));
 
   const runnerForSite = (site: string): ProviderRunner => {
-    const direct = runners.get(site as ProviderId);
-    if (direct) return direct;
     let provider: ProviderConfig;
     try {
       provider = resolveProvider(site);
     } catch {
       throw new BadRequest(`unknown or disabled site \`${site}\``);
     }
+    // Resolve first so a provider disabled by a hot-reloaded config cannot keep
+    // serving through a runner cached at startup.
     const runner = runnerFor(provider);
     if (!runner) throw new SiteDisabled(`${provider.label} is disabled in ${config.configFile}`, provider.id);
     return runner;
@@ -609,23 +615,29 @@ export function createApp(options: AppOptions = {}) {
   // completion submitted meanwhile waits instead of sharing (or losing) the page.
   app.post('/debug/:site/check', async (c) => {
     const runner = runnerForSite(c.req.param('site'));
-    return c.json(await runner.exclusive(() => checkProvider(runner.provider)));
+    const profile = diagnosticProfile(c) ?? 'default';
+    return c.json(await runner.exclusive(() => checkProvider(runner.provider, profile)));
   });
 
   app.get('/debug/:site/selectors', async (c) => {
     const runner = runnerForSite(c.req.param('site'));
-    return c.json(await runner.exclusive(() => selectorReport(runner.provider)));
+    const profile = diagnosticProfile(c) ?? 'default';
+    return c.json(await runner.exclusive(() => selectorReport(runner.provider, profile)));
   });
 
   app.post('/debug/:site/capture', async (c) => {
     const runner = runnerForSite(c.req.param('site'));
-    return c.json({ path: await runner.exclusive(() => captureProvider(runner.provider, 'manual')) });
+    const profile = diagnosticProfile(c) ?? 'default';
+    return c.json({ path: await runner.exclusive(() => captureProvider(runner.provider, 'manual', profile)) });
   });
 
   app.post('/debug/:site/release', async (c) => {
     const runner = runnerForSite(c.req.param('site'));
-    await runner.exclusive(() => releaseProvider(runner.provider.id));
-    return c.json({ released: runner.provider.id });
+    const profile = diagnosticProfile(c);
+    await runner.exclusive(() =>
+      profile ? releaseBrowser(runner.provider.id, profile) : releaseProvider(runner.provider.id),
+    );
+    return c.json({ released: runner.provider.id, ...(profile ? { profile } : {}) });
   });
 
   return app;

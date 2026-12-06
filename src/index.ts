@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
-import { closeAll, findBrowser, login } from './browser/browser.js';
+import { closeAll, findBrowser, login, sanitizeProfile } from './browser/browser.js';
 import { captureProvider, checkProvider, selectorReport } from './browser/web-ai.js';
 import { config, enabledProviderIds, writeApiKeyFile } from './config.js';
 import { closeConversations } from './conversations.js';
@@ -25,8 +25,8 @@ const usage = `webai-gateway ${version}
 Usage:
   bun start                      start the OpenAI-compatible API (default)
   bun run login <provider> [profile]  open a headed browser to sign in
-  bun run check [provider...]    report login/challenge state
-  bun run doctor <provider>|--all  status, selector report and artifacts
+  bun run check [--profile <name>] [provider...]  report login/challenge state
+  bun run doctor [--profile <name>] <provider>|--all  status, selector report and artifacts
   bun run models                 list provider ids
   bun run keygen                 write an API key file (mode 600)
   bun run gateway --version      print the version
@@ -39,6 +39,24 @@ const [command = 'serve', ...args] = process.argv.slice(2);
 const fail = (message: string) => {
   console.error(message);
   process.exitCode = 1;
+};
+
+/** Pulls `--profile <name>` / `--profile=<name>` out of a command's arguments. */
+const takeProfile = (values: string[]): { profile: string; rest: string[] } => {
+  let profile = 'default';
+  const rest: string[] = [];
+  for (let index = 0; index < values.length; index += 1) {
+    const value = values[index];
+    if (value === '--profile') {
+      profile = sanitizeProfile(values[index + 1]);
+      index += 1;
+    } else if (value.startsWith('--profile=')) {
+      profile = sanitizeProfile(value.slice('--profile='.length));
+    } else {
+      rest.push(value);
+    }
+  }
+  return { profile, rest };
 };
 
 if (command === 'version' || command === '--version' || command === '-v') {
@@ -94,9 +112,10 @@ if (command === 'version' || command === '--version' || command === '-v') {
     fail(error instanceof Error ? error.message : String(error));
   }
 } else if (command === 'check') {
+  const { profile, rest } = takeProfile(args);
   let ids: ProviderId[] | undefined;
   try {
-    ids = args.length ? args.map((arg) => resolveProvider(arg).id) : enabledProviderIds();
+    ids = rest.length ? rest.map((arg) => resolveProvider(arg).id) : enabledProviderIds();
   } catch (error) {
     ids = undefined;
     fail(error instanceof Error ? error.message : String(error));
@@ -104,7 +123,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
   if (ids) {
     let healthy = true;
     for (const id of ids) {
-      const result = await checkProvider(providers[id]);
+      const result = await checkProvider(providers[id], profile);
       console.log(JSON.stringify(result));
       if (result.status !== 'ok') healthy = false;
     }
@@ -112,19 +131,20 @@ if (command === 'version' || command === '--version' || command === '-v') {
     if (!healthy) process.exitCode = 1;
   }
 } else if (command === 'doctor') {
+  const { profile, rest } = takeProfile(args);
   try {
     const targets =
-      args[0] === '--all' ? enabledProviderIds().map((id) => providers[id]) : [resolveProvider(args[0] ?? 'copilot')];
+      rest[0] === '--all' ? enabledProviderIds().map((id) => providers[id]) : [resolveProvider(rest[0] ?? 'copilot')];
     let unhealthy = false;
     for (const provider of targets) {
-      const status = await checkProvider(provider);
+      const status = await checkProvider(provider, profile);
       console.log(JSON.stringify(status, null, 2));
       if (status.status !== 'ok') {
         unhealthy = true;
         continue;
       }
-      console.log(JSON.stringify(await selectorReport(provider), null, 2));
-      console.log('artifacts:', await captureProvider(provider, 'doctor'));
+      console.log(JSON.stringify(await selectorReport(provider, profile), null, 2));
+      console.log('artifacts:', await captureProvider(provider, 'doctor', profile));
     }
     await closeAll();
     if (unhealthy) process.exitCode = 1;

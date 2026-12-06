@@ -163,7 +163,7 @@ Per-site settings and selector overrides go in `gateway.config.json` (git-ignore
 }
 ```
 
-Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`, plus optional `modelOpen` (the picker button) and `model` (the options). See [docs/SELECTORS.md](docs/SELECTORS.md) for a cookbook on finding and overriding them. Set `sites.<id>.model` to the option's visible text to choose a model before each new chat; that is per provider, so two configs can target different plans on the same site.
+Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`, plus optional `modelOpen` (the picker button) and `model` (the options). See [docs/SELECTORS.md](docs/SELECTORS.md) for a cookbook on finding and overriding them. Set `sites.<id>.model` to the option's visible text to choose a model before each new chat; labels are matched exactly (whitespace-normalized), a single substring match is accepted for decorated labels, and an ambiguous match fails with `adapter_error` instead of clicking the first option. That is per provider, so two configs can target different plans on the same site.
 
 `gateway.config.json` is re-read when its modification time changes, so edits apply on the next request without a restart. Every response carries an `x-request-id` (or echoes the one you send), and each request writes one JSON log line with `queue_ms`, `first_token_ms` and `ms` — never message content. Set `LOG_LEVEL=silent` to turn that off. `/debug/sites` also shows the last 20 results per provider, and `/debug/conversations` lists the live conversation pages.
 
@@ -174,7 +174,9 @@ bun start                          # serve on 127.0.0.1:8787
 bun run login copilot              # Playwright-driven Chrome, automation flag off
 bun run login copilot work         # sign in a second account, used with x-profile: work
 bun run check [provider...]        # login/status probe, exit 1 if any provider is not ok
+bun run check --profile work       # probe the account signed in as `work`
 bun run doctor claude              # status + per-selector report + screenshot/DOM artifacts
+bun run doctor --profile work --all  # every enabled provider, second account
 bun run models                     # list model ids
 bun run keygen                     # write an API key file (mode 600)
 bun run gateway --version          # print the version (also --help)
@@ -195,6 +197,8 @@ curl -X POST http://127.0.0.1:8787/debug/claude/release   # free every account o
 curl http://127.0.0.1:8787/debug/conversations             # live conversation pages
 curl -X DELETE http://127.0.0.1:8787/debug/conversations/claude/demo-1
 ```
+
+Add `?profile=<name>` (or send `x-profile`) to a page-touching debug call to inspect a second account; `POST /debug/<provider>/release?profile=<name>` frees just that account, while omitting it frees all of the provider's accounts.
 
 Page-touching debug calls (`check`, `selectors`, `capture`, `release`, conversation reset) answer 400 `site is busy` while that site has a completion running or queued, and completions sent during one wait for it, so the two never share a page.
 

@@ -21,7 +21,7 @@ Task guides:
 
 ## Status
 
-Version `0.4.1`. Milestones 1–4 are implemented and tested against a mock chat
+Version `0.4.2`. Milestones 1–4 are implemented and tested against a mock chat
 page: typed errors, queues, profiles, conversations, model picker, tool
 emulation, logging/shutdown, debug artifacts, CLI, Biome. Copilot now follows
 Microsoft's move to `copilot.com`, and `login` verifies the saved session

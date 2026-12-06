@@ -1,6 +1,6 @@
 # Known issues
 
-Verified gaps as of `0.4.1`. Each item says what is wrong, the impact, and the
+Verified gaps as of `0.4.2`. Each item says what is wrong, the impact, and the
 workaround or next step. Nothing here is a security bypass; the hard limits in
 `CONVENTIONS.md` still apply.
 
@@ -37,14 +37,6 @@ host.
 
 ## Features with sharp edges
 
-### Profiles are not available to diagnostics
-`check`, `doctor`, the debug endpoints and `/debug/sites` all use the default
-profile. Chat requests can use `x-profile`; artifacts and release are
-profile-aware only from the chat path.
-
-- Impact: cannot probe or capture a second account via the CLI/debug routes.
-- Next step: add `--profile` / `?profile=` plumbing to those calls.
-
 ### Conversations ignore tool-role messages after the first turn
 Continuing a conversation sends only the newest user message, so a `role: tool`
 result included in the request is not replayed. Tool emulation combined with a
@@ -55,13 +47,15 @@ the tool catalog.
 - Next step: decide whether to replay tool results as user-visible text or keep
   conversations tool-free.
 
-### Model matching is a substring
-`sites.<id>.model` uses Playwright `hasText`, so "Sonnet 4.5" can match
-"Sonnet 4.5 Pro" if it appears first.
+### Model matching falls back to a substring
+`sites.<id>.model` prefers the exact option label (whitespace-normalized). If
+none is exact, a single substring match is accepted for labels a site decorates
+("Deep (latest)"); more than one substring match is an `adapter_error` listing
+the choices. A site that renders the same label twice still needs a specific
+selector.
 
-- Workaround: use a more specific option label or a site-specific selector that
-  isolates the exact option.
-- Next step: exact text match or `data-model` attributes per site.
+- Workaround: use the exact option label or a site-specific selector that
+  isolates the option.
 
 ### Tool emulation is one turn and prompt-based
 `TOOL_EMULATION=true` asks the model for a JSON tool call and translates it.

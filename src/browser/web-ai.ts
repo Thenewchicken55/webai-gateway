@@ -11,10 +11,11 @@ import {
   StreamRewritten,
   abortError,
 } from '../errors.js';
+import { logEvent } from '../log.js';
 import { flattenMessages, type ChatMessage } from '../prompt.js';
 import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '../providers.js';
 import { captureArtifacts } from './debug.js';
-import { getPage, noteRequest, releaseBrowser, shouldRecycle } from './browser.js';
+import { getPage, noteRequest, releaseBrowser, sanitizeProfile, shouldRecycle } from './browser.js';
 import { conversationPage, resetConversation } from '../conversations.js';
 import { extractMarkdownLast, stableStreamPrefix } from './markdown.js';
 
@@ -72,6 +73,8 @@ const bodyTailFn = new Function('return document.body ? document.body.innerText.
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const joinSelectors = (selectors: string[]) => selectors.join(', ');
+/** Collapse menu whitespace so a wrapped label still compares equal. */
+const labelOf = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 const hostOf = (url: string): string => {
   try {
@@ -261,18 +264,71 @@ async function selectModel(page: Page, provider: ProviderConfig, runtime: ChatRu
       provider.id,
     );
   }
-  const option = page.locator(optionsSelector).filter({ hasText: wanted }).first();
-  try {
-    // Menus often animate, so wait for the option instead of counting now.
-    await option.waitFor({ state: 'visible', timeout: settings.readyTimeoutMs });
-  } catch {
-    throw new AdapterError(
-      `${provider.label}: model "${wanted}" was not offered by the page; update selectors.model or sites.${provider.id}.model`,
-      provider.id,
-    );
+
+  // Playwright's `hasText` is a substring match, so asking for "Sonnet 4.5"
+  // could click "Sonnet 4.5 Pro" when it is listed first. Prefer the exact
+  // label; only accept a substring when exactly one option contains it.
+  const wantedLabel = labelOf(wanted).toLowerCase();
+  const deadline = Date.now() + settings.readyTimeoutMs;
+  while (true) {
+    const options = page.locator(optionsSelector);
+    const count = await options.count();
+    const labels: string[] = [];
+    let exact = -1;
+    let partial = -1;
+    let partialLabel = '';
+    let partialCount = 0;
+    for (let index = 0; index < count; index += 1) {
+      const option = options.nth(index);
+      if (!(await option.isVisible().catch(() => false))) continue;
+      const label = labelOf((await option.textContent({ timeout: 1_000 }).catch(() => '')) ?? '');
+      if (!label) continue;
+      labels.push(label);
+      const normalized = label.toLowerCase();
+      if (normalized === wantedLabel) {
+        exact = index;
+      } else if (normalized.includes(wantedLabel)) {
+        partialCount += 1;
+        if (partial === -1) {
+          partial = index;
+          partialLabel = label;
+        }
+      }
+    }
+
+    if (exact !== -1) {
+      await options.nth(exact).click({ timeout: settings.readyTimeoutMs });
+      await sleep(250);
+      return;
+    }
+    if (partialCount > 1) {
+      throw new AdapterError(
+        `${provider.label}: model "${wanted}" matches more than one option (${labels
+          .map((label) => JSON.stringify(label))
+          .join(', ')}); use one option's exact label in sites.${provider.id}.model`,
+        provider.id,
+      );
+    }
+    if (partial !== -1) {
+      // Sites often decorate labels ("Deep (latest)"); accept that only when
+      // there is no exact match and the choice is unambiguous.
+      logEvent({ event: 'model_partial_match', site: provider.id, wanted, matched: partialLabel });
+      await options.nth(partial).click({ timeout: settings.readyTimeoutMs });
+      await sleep(250);
+      return;
+    }
+    if (Date.now() > deadline) {
+      const offered = labels.length
+        ? `page options: ${labels.map((label) => JSON.stringify(label)).join(', ')}`
+        : 'no model options became visible';
+      throw new AdapterError(
+        `${provider.label}: model "${wanted}" was not offered by the page (${offered}); update selectors.model or sites.${provider.id}.model`,
+        provider.id,
+      );
+    }
+    // Menus often animate, so keep scanning instead of counting once.
+    await sleep(250);
   }
-  await option.click({ timeout: settings.readyTimeoutMs });
-  await sleep(250);
 }
 
 async function limitMessage(page: Page, selectors: ProviderSelectors): Promise<string | null> {
@@ -472,21 +528,29 @@ export async function completeWithProvider(
   }
 }
 
-export type ProviderCheck = { site: string; status: string; message?: string; debug?: string | null };
+export type ProviderCheck = {
+  site: string;
+  profile: string;
+  status: string;
+  message?: string;
+  debug?: string | null;
+};
 
 /** Status probe used by `bun run check`, `doctor` and the debug endpoints. */
-export async function checkProvider(provider: ProviderConfig): Promise<ProviderCheck> {
+export async function checkProvider(provider: ProviderConfig, profile = 'default'): Promise<ProviderCheck> {
+  const account = sanitizeProfile(profile);
   try {
     const runtime = runtimeFor(provider);
-    const page = await getPage(provider.id);
+    const page = await getPage(provider.id, account);
     await openChat(page, provider, runtime.settings);
     await ensureReady(page, provider, runtime);
-    return { site: provider.id, status: 'ok' };
+    return { site: provider.id, profile: account, status: 'ok' };
   } catch (error) {
     const code = error instanceof GatewayError ? error.code : 'error';
-    const debug = await captureArtifacts(provider.id, code);
+    const debug = await captureArtifacts(provider.id, code, undefined, account);
     return {
       site: provider.id,
+      profile: account,
       status: code,
       message: error instanceof Error ? error.message : String(error),
       debug,
@@ -494,15 +558,20 @@ export async function checkProvider(provider: ProviderConfig): Promise<ProviderC
   }
 }
 
-export async function selectorReport(provider: ProviderConfig): Promise<Record<string, unknown>> {
-  const page = await getPage(provider.id);
+export async function selectorReport(provider: ProviderConfig, profile = 'default'): Promise<Record<string, unknown>> {
+  const page = await getPage(provider.id, sanitizeProfile(profile));
   const runtime = runtimeFor(provider);
   const groups = Object.keys(runtime.selectors) as ProviderSelectorGroup[];
   const report = await probe(page, runtime.selectors, ...groups);
   return { ...report, _page: { url: page.url(), title: await page.title().catch(() => '') } };
 }
 
-export async function captureProvider(provider: ProviderConfig, reason: string): Promise<string | null> {
-  const report = await selectorReport(provider).catch(() => undefined);
-  return captureArtifacts(provider.id, reason, report);
+export async function captureProvider(
+  provider: ProviderConfig,
+  reason: string,
+  profile = 'default',
+): Promise<string | null> {
+  const account = sanitizeProfile(profile);
+  const report = await selectorReport(provider, account).catch(() => undefined);
+  return captureArtifacts(provider.id, reason, report, account);
 }

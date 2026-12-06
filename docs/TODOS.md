@@ -19,15 +19,9 @@ here; add new gaps from `KNOWN_ISSUES.md` when they get a decision.
       prompt is only the newest message and the transcript has two turns.
       Needs a test-only provider URL override or a local provider fixture
       (`src/server/routes.ts`, `test/`).
-- [ ] Add profile plumbing to `check`/`doctor` and debug endpoints
-      (`--profile`, `?profile=`), then test artifacts from a non-default
-      account.
 
 ## P1 — close the sharp edges
 
-- [ ] Exact model matching (`getByText(..., { exact: true })` or a dedicated
-      selector), with a test for overlapping names
-      (`src/browser/web-ai.ts`).
 - [ ] Decide how conversations handle `role: tool` results: replay as text,
       reject with a typed error, or document client-side responsibility
       (`src/browser/web-ai.ts`, `src/conversations.ts`).

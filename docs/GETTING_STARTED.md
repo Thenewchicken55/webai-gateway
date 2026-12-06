@@ -54,9 +54,10 @@ Verify without sending a prompt:
 
 ```bash
 bun run check copilot
-# {"site":"copilot","status":"ok"}
+# {"site":"copilot","profile":"default","status":"ok"}
 
 bun run check                 # every enabled provider
+bun run check --profile work  # the account signed in as `work`
 ```
 
 A profile can be reused after any Chrome update; nothing about your password is stored by this project.
@@ -174,6 +175,7 @@ CONFIG_FILE=./gateway.config.json
 
 ```bash
 bun run doctor claude     # status, selector match report, screenshot/DOM artifacts
+bun run doctor --profile work --all  # every enabled provider, second account
 bun run check             # all enabled providers
 ```
 
@@ -185,7 +187,12 @@ curl -X POST http://127.0.0.1:8787/debug/claude/check
 curl http://127.0.0.1:8787/debug/claude/selectors
 curl -X POST http://127.0.0.1:8787/debug/claude/capture
 curl -X POST http://127.0.0.1:8787/debug/claude/release
+curl -X POST 'http://127.0.0.1:8787/debug/claude/check?profile=work'
 ```
+
+`check`, `selectors`, `capture` and `release` accept `?profile=<name>` (or
+`x-profile`) for a second account. Without it, `release` frees every account of
+the provider.
 
 Failures write `debug/<time>-<site>-<reason>/{screenshot.png,dom.html,meta.json}`.
 

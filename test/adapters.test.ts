@@ -191,6 +191,8 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
     }
 
     // Optional model picker: the configured option is selected before sending.
+    // "Deep Pro" is listed first, so a substring match would click the wrong
+    // option; the exact label must win.
     {
       const page = await context.newPage();
       const picker = { modelOpen: ['#models-button'], model: ['#models .option'] };
@@ -201,6 +203,37 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
         [{ role: 'user', content: 'hi' }],
       );
       assert.equal((await page.locator('#selected-model').textContent())?.trim(), 'model:Deep');
+      await page.close();
+    }
+
+    // A unique substring still works for decorated labels ("Deep Pro").
+    {
+      const page = await context.newPage();
+      const picker = { modelOpen: ['#models-button'], model: ['#models .option'] };
+      await runChat(
+        page,
+        mockProvider(`${base}/chat?mode=instant`, picker),
+        runtimeWith(picker, { model: 'Pro', settleMs: 200 }),
+        [{ role: 'user', content: 'hi' }],
+      );
+      assert.equal((await page.locator('#selected-model').textContent())?.trim(), 'model:Deep Pro');
+      await page.close();
+    }
+
+    // An ambiguous substring is an error, not a coin flip between options.
+    {
+      const page = await context.newPage();
+      const picker = { modelOpen: ['#models-button'], model: ['#models .option'] };
+      await assert.rejects(
+        () =>
+          runChat(page, mockProvider(`${base}/chat?mode=instant`, picker), runtimeWith(picker, { model: 'D' }), [
+            { role: 'user', content: 'hi' },
+          ]),
+        (error: unknown) =>
+          error instanceof AdapterError &&
+          /matches more than one option/.test(error.message) &&
+          /Deep Pro/.test(error.message),
+      );
       await page.close();
     }
 

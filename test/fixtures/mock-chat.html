@@ -1,0 +1,133 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Mock chat</title></head>
+<body>
+<div id="challenge" hidden><p>Verify you are human</p></div>
+<div id="signin" hidden><button>Sign in</button></div>
+<div id="app">
+  <div id="error" hidden></div>
+  <div id="log"></div>
+  <button id="models-button">Model</button>
+  <div id="models" hidden><button class="option">Fast</button><button class="option">Deep Pro</button><button class="option">Deep</button></div>
+  <div id="selected-model"></div>
+  <textarea id="composer"></textarea>
+  <button id="send">Send</button>
+  <button id="stop" hidden>Stop</button>
+</div>
+<script>
+  var params = new URLSearchParams(location.search);
+  var mode = params.get('mode') || 'ok';
+  var log = document.getElementById('log');
+  var composer = document.getElementById('composer');
+  var send = document.getElementById('send');
+  var stop = document.getElementById('stop');
+
+  function add(role, text) {
+    var element = document.createElement('div');
+    element.className = role;
+    element.textContent = text;
+    log.appendChild(element);
+    return element;
+  }
+
+  if (mode === 'wall') {
+    document.getElementById('app').hidden = true;
+    document.getElementById('signin').hidden = false;
+  }
+  if (mode === 'challenge') {
+    document.getElementById('challenge').hidden = false;
+  }
+
+  document.getElementById('models-button').addEventListener('click', () => {
+    var menu = document.getElementById('models');
+    menu.hidden = !menu.hidden;
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('#models .option'), (option) => {
+    option.addEventListener('click', () => {
+      document.getElementById('selected-model').textContent = 'model:' + option.textContent;
+      document.getElementById('models').hidden = true;
+    });
+  });
+
+  send.addEventListener('click', () => {
+    var prompt = composer.value;
+    if (!prompt) return;
+    add('user', prompt);
+    composer.value = '';
+    if (mode === 'silent') return;
+    if (mode === 'limit') {
+      var banner = document.getElementById('error');
+      banner.hidden = false;
+      banner.textContent = 'Usage limit reached, try again later.';
+      return;
+    }
+    if (mode === 'model') {
+      // Echoes the picked model so HTTP-level tests can see config reach the page.
+      add('assistant', document.getElementById('selected-model').textContent || 'model:none');
+      stop.hidden = true;
+      return;
+    }
+    if (mode === 'instant') {
+      add('assistant', 'Hello there, world!');
+      stop.hidden = true;
+      return;
+    }
+    var reply = add('assistant', '');
+    stop.hidden = false;
+    if (mode === 'rewrite') {
+      setTimeout(() => {
+        reply.textContent = 'partial';
+        setTimeout(() => {
+          reply.innerHTML = 'partial<br><br><pre><code class="language-js">const x = 1;</code></pre>';
+          stop.hidden = true;
+        }, 60);
+      }, 30);
+      return;
+    }
+    if (mode === 'markup') {
+      // DOM-to-markdown output is not append-only: closing ** and ``` move as text grows.
+      // Steps are far apart so every poll loop sees each one.
+      var steps = [
+        '<p>Hello <strong>wor</strong></p>',
+        '<p>Hello <strong>world</strong></p><pre><code class="language-js">const x</code></pre>',
+        '<p>Hello <strong>world</strong></p><pre><code class="language-js">const x = 1;</code></pre>',
+      ];
+      var step = 0;
+      var markupTimer = setInterval(() => {
+        reply.innerHTML = steps[step];
+        step += 1;
+        if (step >= steps.length) {
+          clearInterval(markupTimer);
+          setTimeout(() => {
+            stop.hidden = true;
+          }, 300);
+        }
+      }, 600);
+      return;
+    }
+    if (mode === 'replace') {
+      // The site replaces an already-shown draft with a different answer.
+      setTimeout(() => {
+        reply.textContent = 'first draft';
+        setTimeout(() => {
+          reply.textContent = 'second answer';
+          stop.hidden = true;
+        }, 600);
+      }, 30);
+      return;
+    }
+    var chunks = ['Hello', ' there', ', world!'];
+    var index = 0;
+    var timer = setInterval(() => {
+      reply.textContent += chunks[index];
+      index += 1;
+      if (index >= chunks.length) {
+        clearInterval(timer);
+        stop.hidden = true;
+      }
+      // Slow enough that even a loaded machine's poll loop sees pieces.
+    }, 1000);
+  });
+</script>
+</body>
+</html>

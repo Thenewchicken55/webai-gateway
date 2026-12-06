@@ -1,0 +1,7 @@
+profiles/
+debug/
+config/api_key
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

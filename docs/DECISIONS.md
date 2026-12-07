@@ -188,7 +188,9 @@ Manual challenge solving remains the fallback.
 `sites.<id>.model` now selects the option whose visible label equals the
 configured text (whitespace collapsed). Playwright's `hasText` is a substring
 match, so "Sonnet 4.5" could click "Sonnet 4.5 Pro" when it was listed first. A
-unique substring match is still accepted for decorated labels; two or more
+unique substring match is still accepted for decorated labels, but only once the
+picker's visible labels have stopped changing for a short settle window: menus
+render in stages, and "Deep Pro" can appear a beat before "Deep". Two or more
 matches fail with `adapter_error` listing the choices instead of guessing.
 `check`, `doctor` and the page-touching debug routes accept `--profile` /
 `?profile=` (or `x-profile`), so a second account can be probed, captured and
@@ -196,5 +198,6 @@ released on its own; `release` without a profile keeps freeing all accounts.
 
 **Why:** picking the wrong model silently changes answers, and diagnosing only
 the default account was a documented dead end. **Cost:** an option whose label
-is a strict prefix of another needs its exact text configured.
+is a strict prefix of another needs its exact text configured, and a fuzzy match
+waits out the settle window (well under a second) before it is clicked.
 

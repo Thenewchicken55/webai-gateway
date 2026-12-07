@@ -38,16 +38,36 @@
     document.getElementById('challenge').hidden = false;
   }
 
+  var menu = document.getElementById('models');
   document.getElementById('models-button').addEventListener('click', () => {
-    var menu = document.getElementById('models');
     menu.hidden = !menu.hidden;
   });
-  Array.prototype.forEach.call(document.querySelectorAll('#models .option'), (option) => {
-    option.addEventListener('click', () => {
-      document.getElementById('selected-model').textContent = 'model:' + option.textContent;
-      document.getElementById('models').hidden = true;
-    });
+  // Delegated so options added later (staged rendering) still work.
+  menu.addEventListener('click', (event) => {
+    var option = event.target.closest('.option');
+    if (!option) return;
+    document.getElementById('selected-model').textContent = 'model:' + option.textContent;
+    menu.hidden = true;
   });
+
+  if (mode === 'staged') {
+    // The picker renders in stages when it opens: a near-miss label first, the
+    // exact one a beat later. Staging at load would hide the race.
+    menu.innerHTML = '';
+    var staged = false;
+    document.getElementById('models-button').addEventListener('click', () => {
+      if (staged) return;
+      staged = true;
+      ['Deep Pro', 'Fast', 'Deep'].forEach((label, index) => {
+        setTimeout(() => {
+          var option = document.createElement('button');
+          option.className = 'option';
+          option.textContent = label;
+          menu.appendChild(option);
+        }, index * 150);
+      });
+    });
+  }
 
   send.addEventListener('click', () => {
     var prompt = composer.value;
@@ -61,7 +81,7 @@
       banner.textContent = 'Usage limit reached, try again later.';
       return;
     }
-    if (mode === 'model') {
+    if (mode === 'model' || mode === 'staged') {
       // Echoes the picked model so HTTP-level tests can see config reach the page.
       add('assistant', document.getElementById('selected-model').textContent || 'model:none');
       stop.hidden = true;

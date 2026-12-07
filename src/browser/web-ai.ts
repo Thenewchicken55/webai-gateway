@@ -43,6 +43,12 @@ const LIMIT_RE =
 /** How long the reply must be unchanged before a vanished stop button is trusted. */
 const STOP_GONE_GRACE_MS = 150;
 
+/**
+ * How long the model picker's visible labels must stay unchanged before a
+ * fuzzy (substring) match is trusted.
+ */
+const MODEL_SETTLE_MS = 600;
+
 type SelectorProbe = { selector: string; count?: number; visible?: number; error?: string };
 type ProbeReport = Record<string, SelectorProbe[]>;
 
@@ -268,8 +274,16 @@ async function selectModel(page: Page, provider: ProviderConfig, runtime: ChatRu
   // Playwright's `hasText` is a substring match, so asking for "Sonnet 4.5"
   // could click "Sonnet 4.5 Pro" when it is listed first. Prefer the exact
   // label; only accept a substring when exactly one option contains it.
+  //
+  // Pickers often render in stages: a near-miss label ("Deep Pro") can show up
+  // a beat before the exact one ("Deep"). Acting on a substring match the
+  // moment it is seen would then pick the wrong model, so a fuzzy match is only
+  // used once the visible labels have stopped changing for the settle window.
   const wantedLabel = labelOf(wanted).toLowerCase();
+  const settleMs = Math.min(MODEL_SETTLE_MS, Math.max(100, Math.floor(settings.readyTimeoutMs / 3)));
   const deadline = Date.now() + settings.readyTimeoutMs;
+  let signature: string | null = null;
+  let stableSince = Date.now();
   while (true) {
     const options = page.locator(optionsSelector);
     const count = await options.count();
@@ -296,12 +310,20 @@ async function selectModel(page: Page, provider: ProviderConfig, runtime: ChatRu
       }
     }
 
+    const nextSignature = labels.join('\n');
+    if (nextSignature !== signature) {
+      signature = nextSignature;
+      stableSince = Date.now();
+    }
+    const stable = Date.now() - stableSince >= settleMs;
+
+    // An exact label is unambiguous the moment it is visible.
     if (exact !== -1) {
       await options.nth(exact).click({ timeout: settings.readyTimeoutMs });
       await sleep(250);
       return;
     }
-    if (partialCount > 1) {
+    if (stable && partialCount > 1) {
       throw new AdapterError(
         `${provider.label}: model "${wanted}" matches more than one option (${labels
           .map((label) => JSON.stringify(label))
@@ -309,7 +331,7 @@ async function selectModel(page: Page, provider: ProviderConfig, runtime: ChatRu
         provider.id,
       );
     }
-    if (partial !== -1) {
+    if (stable && partial !== -1) {
       // Sites often decorate labels ("Deep (latest)"); accept that only when
       // there is no exact match and the choice is unambiguous.
       logEvent({ event: 'model_partial_match', site: provider.id, wanted, matched: partialLabel });
@@ -326,7 +348,8 @@ async function selectModel(page: Page, provider: ProviderConfig, runtime: ChatRu
         provider.id,
       );
     }
-    // Menus often animate, so keep scanning instead of counting once.
+    // Menus animate and stage their options, so keep scanning instead of
+    // counting once.
     await sleep(250);
   }
 }

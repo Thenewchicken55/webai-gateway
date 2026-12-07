@@ -84,7 +84,7 @@ const startServer = () =>
     },
   });
 
-test('drives a mock chat page through the real adapter', { skip: !browserAvailable, timeout: 120_000 }, async () => {
+test('drives a mock chat page through the real adapter', { skip: !browserAvailable, timeout: 180_000 }, async () => {
   const server = startServer();
   const base = `http://127.0.0.1:${server.port}`;
   const profile = mkdtempSync(path.join(tmpdir(), 'webai-mock-'));
@@ -217,6 +217,23 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
         [{ role: 'user', content: 'hi' }],
       );
       assert.equal((await page.locator('#selected-model').textContent())?.trim(), 'model:Deep Pro');
+      await page.close();
+    }
+
+    // A picker that renders in stages: "Deep Pro" appears first and the exact
+    // "Deep" only a beat later. The substring match must not be clicked before
+    // the options stop changing, or the wrong model is selected.
+    {
+      const page = await context.newPage();
+      const picker = { modelOpen: ['#models-button'], model: ['#models .option'] };
+      const answer = await runChat(
+        page,
+        mockProvider(`${base}/chat?mode=staged`, picker),
+        runtimeWith(picker, { model: 'Deep', settleMs: 200 }),
+        [{ role: 'user', content: 'hi' }],
+      );
+      assert.equal((await page.locator('#selected-model').textContent())?.trim(), 'model:Deep');
+      assert.equal(answer, 'model:Deep');
       await page.close();
     }
 

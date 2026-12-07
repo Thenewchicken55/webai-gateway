@@ -1,6 +1,6 @@
 # Known issues
 
-Verified gaps as of `0.4.2`. Each item says what is wrong, the impact, and the
+Verified gaps as of `0.4.3`. Each item says what is wrong, the impact, and the
 workaround or next step. Nothing here is a security bypass; the hard limits in
 `CONVENTIONS.md` still apply.
 
@@ -50,9 +50,10 @@ the tool catalog.
 ### Model matching falls back to a substring
 `sites.<id>.model` prefers the exact option label (whitespace-normalized). If
 none is exact, a single substring match is accepted for labels a site decorates
-("Deep (latest)"); more than one substring match is an `adapter_error` listing
-the choices. A site that renders the same label twice still needs a specific
-selector.
+("Deep (latest)") once the picker's visible labels have stopped changing for the
+settle window, so an option that renders a beat later still gets the exact
+match. More than one substring match is an `adapter_error` listing the choices.
+A site that renders the same label twice still needs a specific selector.
 
 - Workaround: use the exact option label or a site-specific selector that
   isolates the option.

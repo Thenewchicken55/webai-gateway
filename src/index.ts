@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { closeAll, findBrowser, login, sanitizeProfile } from './browser/browser.js';
 import { captureProvider, checkProvider, selectorReport } from './browser/web-ai.js';
-import { config, enabledProviderIds, writeApiKeyFile } from './config.js';
+import { config, enabledProviderIds, listedModelIds, writeApiKeyFile } from './config.js';
 import { closeConversations } from './conversations.js';
 import { logEvent } from './log.js';
 import { providerIds, providers, resolveProvider, type ProviderId } from './providers.js';
@@ -32,7 +32,8 @@ Usage:
   bun run gateway --version      print the version
   bun run gateway --help         show this message
 
-Providers: ${providerIds.join(', ')}
+Providers: ${providerIds().join(', ')}
+Routed:   auto  (spreads requests over all enabled providers, fails over on limits)
 Docs: README.md, docs/GETTING_STARTED.md, docs/OPENCODE.md`;
 
 const [command = 'serve', ...args] = process.argv.slice(2);
@@ -81,7 +82,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
   try {
     const { url } = listen(app.fetch, config.host, config.port);
     console.log(`webai-gateway ${version} listening on ${url}`);
-    console.log(`models: ${enabledProviderIds().join(', ')}`);
+    console.log(`models: ${listedModelIds().join(', ')}`);
     console.log(`browser: ${browserPath ?? "Playwright's bundled Chromium"}`);
     console.log(`profiles: ${config.profileDir}  debug: ${config.debugDir}  auth: ${config.auth.mode}`);
   } catch (error) {
@@ -153,7 +154,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
     fail(error instanceof Error ? error.message : String(error));
   }
 } else if (command === 'models') {
-  for (const id of providerIds) console.log(id);
+  for (const id of listedModelIds()) console.log(id);
 } else if (command === 'keygen') {
   const file = writeApiKeyFile();
   console.log(`API key written to ${file} (not printed). Start with: API_KEY=$(cat ${file}) bun start`);

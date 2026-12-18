@@ -201,3 +201,22 @@ the default account was a documented dead end. **Cost:** an option whose label
 is a strict prefix of another needs its exact text configured, and a fuzzy match
 waits out the settle window (well under a second) before it is clicked.
 
+
+## D19 — `auto` spreads requests and fails over before the first token
+
+Free web UIs are limited per account and per day, and every limit used to reach
+the client as a `429`. `model: "auto"` now plans an attempt order across every
+enabled provider (configurable with `router.order`), and the chat route retries
+a typed failure that another site can plausibly fix (`rate_limited`,
+`queue_full`, `needs_login`, `needs_human`, `site_disabled`, `adapter_error`,
+`response_timeout`) on the next provider. A failed site is skipped for a
+cooldown; the site that answered a conversation is remembered, so later turns
+stay there. The next provider starts a fresh chat and receives the full
+flattened history, which is the context handoff. Streaming only fails over
+before the first delta: after that the client already has text and swapping
+sites would splice two answers, so `stream_rewritten` stays terminal.
+
+**Why:** the point of an account-free gateway is aggregate capacity; a per-site
+limit should cost a hop, not a failed request. **Cost:** an answer can come from
+a site the client did not name, which is why every response carries
+`x-webai-provider` and the log line records `auto` and the answering site.

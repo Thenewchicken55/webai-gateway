@@ -150,12 +150,19 @@ MAX_REQUESTS_PER_BROWSER=200
 CONVERSATION_TTL_MS=1800000
 MAX_CONVERSATIONS=8
 TOOL_EMULATION=false
+MAX_UPLOAD_BYTES=1400000
+MAX_UPLOAD_FILES=10
+ALLOW_REMOTE_IMAGES=false
+REMOTE_IMAGE_ALLOWLIST=
+REMOTE_IMAGE_TIMEOUT_MS=10000
 API_KEY=change-me
 API_KEY_FILE=./config/api_key
 CONFIG_FILE=./gateway.config.json
 ```
 
 `REQUEST_TIMEOUT_MS` bounds each provider generation once it leaves the queue; time spent queued for that provider is bounded by `maxQueue` instead, so a busy queue does not cause a premature timeout.
+
+`MAX_UPLOAD_BYTES` / `MAX_UPLOAD_FILES` bound image/file attachments per request; remote `https://` image URLs are fetched server-side only with `ALLOW_REMOTE_IMAGES=true`, and `REMOTE_IMAGE_ALLOWLIST=a.com,b.com` can pin the hosts. A provider whose upload never settles fails fast with `adapter_error`; tune the wait with `sites.<id>.uploadTimeoutMs` (default 60000).
 
 `COMPOSER_MAX_CHARS` caps what actually gets typed into the web composer, independent of `MAX_MESSAGE_CHARS`. Agentic clients attach a system prompt and tool schemas to every request; a consumer chat composer fails or hangs on tens of thousands of characters in one paste, so only the most recent content is sent and the oldest is dropped first. System instructions are preserved separately because clients like aider need them to parse the reply.
 

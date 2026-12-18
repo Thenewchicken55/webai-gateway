@@ -40,6 +40,7 @@ const selectors = (overrides: Partial<ProviderSelectors> = {}): ProviderSelector
   errorBanner: ['#error'],
   modelOpen: [],
   model: [],
+  fileInput: [],
   ...overrides,
 });
 
@@ -63,11 +64,13 @@ const runtimeWith = (
     minDelayMs: 0,
     maxQueue: 8,
     readyTimeoutMs: 3_000,
+    uploadTimeoutMs: 3_000,
     firstTokenTimeoutMs: 2_000,
     maxResponseMs: 10_000,
     settleMs: 250,
     pollMs: 40,
     maxRequestsPerBrowser: 100,
+    streamFinal: false,
     selectors: effective,
   };
   return { selectors: effective, settings: { ...base, ...settings } };
@@ -376,6 +379,80 @@ test('drives a mock chat page through the real adapter', { skip: !browserAvailab
       rmSync(debugDir, { recursive: true, force: true });
       await page.close();
     }
+  } finally {
+    await context.close();
+    server.stop(true);
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('uploads attachments before sending the prompt', { skip: !browserAvailable, timeout: 120_000 }, async () => {
+  const server = startServer();
+  const base = `http://127.0.0.1:${server.port}`;
+  const profile = mkdtempSync(path.join(tmpdir(), 'webai-upload-'));
+  const context = await chromium.launchPersistentContext(profile, {
+    headless: true,
+    ...(browserPath ? { executablePath: browserPath } : {}),
+  });
+  try {
+    const page = await context.newPage();
+    const answer = await runChat(
+      page,
+      mockProvider(`${base}/chat?mode=instant`),
+      runtimeWith({ fileInput: ['#file-input'] }),
+      [{ role: 'user', content: 'see the note [attached: notes.txt]' }],
+      { attachments: [{ name: 'notes.txt', mime: 'text/plain', data: Buffer.from('hello') }] },
+    );
+    assert.equal(answer, 'Hello there, world!');
+    const uploaded = (await page.locator('#log .upload').textContent()) ?? '';
+    assert.equal(uploaded.trim(), 'notes.txt');
+    await page.close();
+
+    // A provider with no file input refuses the upload instead of dropping it.
+    const refusing = await context.newPage();
+    await assert.rejects(
+      runChat(
+        refusing,
+        mockProvider(`${base}/chat?mode=instant`),
+        runtimeWith({ fileInput: [] }),
+        [{ role: 'user', content: 'see the note' }],
+        { attachments: [{ name: 'notes.txt', mime: 'text/plain', data: Buffer.from('hello') }] },
+      ),
+      /no file input/,
+    );
+    await refusing.close();
+  } finally {
+    await context.close();
+    server.stop(true);
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+test('streamFinal delivers a self-rewriting reply as one chunk', {
+  skip: !browserAvailable,
+  timeout: 120_000,
+}, async () => {
+  const server = startServer();
+  const base = `http://127.0.0.1:${server.port}`;
+  const profile = mkdtempSync(path.join(tmpdir(), 'webai-final-'));
+  const context = await chromium.launchPersistentContext(profile, {
+    headless: true,
+    ...(browserPath ? { executablePath: browserPath } : {}),
+  });
+  try {
+    const page = await context.newPage();
+    const deltas: string[] = [];
+    // Same page mode that fails with stream_rewritten when emitted incrementally.
+    const answer = await runChat(
+      page,
+      mockProvider(`${base}/chat?mode=rewrite`),
+      runtimeWith({}, { streamFinal: true }),
+      [{ role: 'user', content: 'code' }],
+      { onDelta: (delta) => deltas.push(delta) },
+    );
+    assert.equal(deltas.join(''), answer);
+    assert.equal(deltas.length, 1);
+    await page.close();
   } finally {
     await context.close();
     server.stop(true);

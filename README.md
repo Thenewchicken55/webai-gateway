@@ -51,8 +51,56 @@ bun run check copilot
 | `grok` | `xai` | grok.com |
 | `perplexity` | `pplx` | perplexity.ai |
 | `devin` | | app.devin.ai |
+| `qwen` | `tongyi`, `qwen-chat` | chat.qwen.ai (free, starts a chat without an account) |
+| `zai` | `glm`, `zhipu`, `chatglm` | chat.z.ai (free GLM chat; sometimes shows a slider challenge) |
+| `kimi` | `moonshot` | kimi.com (guest chat; may ask you to sign in) |
+| `brave` | `leo`, `brave-ask` | search.brave.com/ask (Brave Leo, no account) |
+| `duckduckgo` | `duck`, `duck-ai`, `ddg` | duck.ai (no account) |
+| `lumo` | `proton`, `proton-lumo` | lumo.proton.me (Proton's free assistant, no account) |
+| `google-ai-mode` | `ai-mode` | google.com AI Mode search (no account) |
 
 `webai/<id>` is accepted too, so existing webai-gateway clients keep working. Provider UIs may require separate sign-in, paid access, regional availability, or updated selectors.
+
+The account-free sites (`qwen`, `zai`, `kimi`, `brave`, `duckduckgo`, `lumo`, `google-ai-mode`) are useful as overflow: they answer without `bun run login`. Composers were checked against the live pages, and Brave and Lumo were driven end to end (prompt sent, reply read back). The others are best effort: a site can render a consent dialog, a slider challenge or a login prompt on a fresh profile, and its reply container may still need a one-line `sites.<id>.selectors` override after `bun run doctor <id>`. Anything else with a chat box can be added without code through [`providers`](#custom-providers).
+
+### `auto`: spread requests, fail over on limits
+
+```bash
+curl http://localhost:8787/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"Explain recursion briefly."}]}'
+```
+
+`auto` (aliases `free`, `any`, `router`) is not a site: it walks every enabled provider in order and answers from the first one that works. When a site reports a usage limit, a full queue, a login wall, a challenge or drifted selectors, the same conversation is retried on the next provider — the next site gets the **full flattened history**, so the reply continues where the limit stopped it. The site that served the turn is remembered for that conversation, so later turns keep using it instead of bouncing. Only providers with no reply yet can take over: once streamed text has reached the client the answer is never spliced.
+
+A named model also fails over to the remaining providers by default (`router.fallback`); set it to `false` to pin the request. Every response carries `x-webai-provider: <id>`, which names the site that actually answered, and `429`/`503` errors still list their `code` when every attempt failed.
+
+### Custom providers
+
+Any other free AI UI — NotebookLM, a private deployment, a site added next month — can be declared in `gateway.config.json` without touching the code:
+
+```json
+{
+  "providers": {
+    "notebooklm": {
+      "label": "NotebookLM",
+      "url": "https://notebooklm.google.com/",
+      "selectors": {
+        "input": ["textarea"],
+        "send": ["button[aria-label*=\"Submit\"]"],
+        "assistant": [".chat-message"],
+        "loggedOut": ["a[href*=\"accounts.google.com\"]"]
+      }
+    }
+  }
+}
+```
+
+The id becomes a model name (`"model": "notebooklm"`). `input` and `assistant` are required; `send`, `stop`, `loggedIn`, `loggedOut`, `humanChallenge`, `errorBanner`, `modelOpen` and `model` are optional. `hostSuffixes` defaults to the URL's host and `loginUrlPatterns` to `/login`, `/signin`, `/auth`, so a login redirect is reported as `needs_login` instead of a timeout. Profile directories, queues and `sites.notebooklm` overrides work exactly like a built-in. Bad entries are logged and skipped at startup.
+
+## Try it in a browser
+
+Open `http://127.0.0.1:8787/ui` while the gateway runs (or just `http://127.0.0.1:8787/` — a browser gets the page, API clients still get JSON). The built-in page lists every enabled model with `auto` first, streams replies over SSE, shows which provider actually answered and how long it took, keeps a conversation (`keep context` sends `x-conversation-id`), and attaches images/files through the same upload path as the API.
 
 ## API
 
@@ -94,7 +142,9 @@ console.log(result.choices[0].message.content);
 - Send `x-conversation-id: <id>` (or `conversation_id` in the body) to reuse one chat page instead: the first turn sends the flattened history and later turns send only the newest user message, letting the web UI keep its own transcript. Idle conversations close after `CONVERSATION_TTL_MS`, at most `MAX_CONVERSATIONS` are kept (LRU), and a failed turn drops its page so the next turn starts fresh with the full history. `DELETE /debug/conversations/<provider>/<id>` resets one explicitly.
 - Replies are the DOM converted to light markdown (code fences, lists, bold, links), not just visible text.
 - `usage` is a chars/4 estimate; web UIs report none.
-- `temperature`, `max_tokens` and images are ignored (images become a placeholder).
+- `temperature` and `max_tokens` are ignored.
+- Images and files are uploaded: `image_url` parts (base64 data URLs) and `file` parts (`filename`, `file_data`, `mime_type`) become real uploads on the site's file input before the prompt is typed, with an `[attached: name]` placeholder left in the text. A site with no file input answers `400 unsupported_feature` instead of silently dropping the file; set `sites.<id>.selectors.fileInput` to point at its upload control.
+- Remote `https://` image URLs are fetched server-side only with `ALLOW_REMOTE_IMAGES=true` (default off). The fetch is guarded: public hosts only (loopback, private, link-local and `.local`/`.internal` names are refused, so the gateway cannot be turned into an SSRF proxy into your network), image content types only, the upload size cap, and a timeout. `REMOTE_IMAGE_ALLOWLIST=a.com,b.com` narrows it further; with the flag off remote URLs stay as a text placeholder.
 - Tool/function calling is off by default: a request with `tools` or `functions` is rejected with `400 unsupported_feature`. With `TOOL_EMULATION=true` the gateway adds the tool definitions to the prompt, accepts one JSON-encoded tool call in a **non-streaming** reply, and returns it as OpenAI `tool_calls` (`finish_reason: "tool_calls"`). This is prompt-based best effort, not a real function API; streaming with tools stays rejected, and it needs a fresh chat per turn (omit `x-conversation-id`).
 - Queue-full and rate-limit responses (429) include `Retry-After`.
 
@@ -146,6 +196,11 @@ MAX_REQUESTS_PER_BROWSER=200         # recycle each profile's browser after N re
 CONVERSATION_TTL_MS=1800000          # close an idle conversation page after 30 min
 MAX_CONVERSATIONS=8                  # LRU cap across providers
 TOOL_EMULATION=false                 # one-turn tool_calls emulation (non-streaming)
+MAX_UPLOAD_BYTES=1400000             # total decoded attachment budget per request (base64 fits in MAX_BODY_BYTES)
+MAX_UPLOAD_FILES=10                  # attachments allowed per request
+ALLOW_REMOTE_IMAGES=false            # fetch remote https:// image URLs server-side (SSRF-guarded)
+REMOTE_IMAGE_ALLOWLIST=              # optional comma-separated hosts when ALLOW_REMOTE_IMAGES is on
+REMOTE_IMAGE_TIMEOUT_MS=10000        # per-image fetch timeout
 CONFIG_FILE=./gateway.config.json
 ```
 
@@ -159,11 +214,14 @@ Per-site settings and selector overrides go in `gateway.config.json` (git-ignore
     "claude": { "headless": false, "minDelayMs": 5000, "settleMs": 2500, "model": "Sonnet 4.5" },
     "devin": { "enabled": false },
     "gemini": { "selectors": { "input": ["rich-textarea div.ql-editor[contenteditable=\"true\"]"] } }
-  }
+  },
+  "router": { "order": ["qwen", "kimi", "claude"], "maxAttempts": 4, "cooldownMs": 900000, "fallback": true }
 }
 ```
 
-Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`, plus optional `modelOpen` (the picker button) and `model` (the options). See [docs/SELECTORS.md](docs/SELECTORS.md) for a cookbook on finding and overriding them. Set `sites.<id>.model` to the option's visible text to choose a model before each new chat; labels are matched exactly (whitespace-normalized), a single substring match is accepted for decorated labels only after the picker stops changing (so a late-rendering exact option still wins), and an ambiguous match fails with `adapter_error` instead of clicking the first option. That is per provider, so two configs can target different plans on the same site.
+Per-site `streamFinal: true` makes the gateway wait for the finished reply and send it as one SSE delta, for sites that re-render text while it streams (`lumo` ships with it). `router` tunes `auto` and failover: `order` is the preferred site list (anything omitted follows in registry order), `maxAttempts` caps how many sites one request may try (default 5), `cooldownMs` is how long a site is skipped after a limit or login wall (default 15 min; queue-full and timeouts cool down much less), `fallback` lets named models continue elsewhere (default `true`), and `sticky` keeps a conversation on the site that served it (default `true`).
+
+Selector groups per site: `input`, `send`, `stop`, `assistant`, `loggedOut`, `loggedIn`, `humanChallenge`, `errorBanner`, plus optional `modelOpen` (the picker button), `model` (the options) and `fileInput` (an `<input type="file">`, hidden is fine; it defaults to `input[type="file"]`). See [docs/SELECTORS.md](docs/SELECTORS.md) for a cookbook on finding and overriding them. Set `sites.<id>.model` to the option's visible text to choose a model before each new chat; labels are matched exactly (whitespace-normalized), a single substring match is accepted for decorated labels only after the picker stops changing (so a late-rendering exact option still wins), and an ambiguous match fails with `adapter_error` instead of clicking the first option. That is per provider, so two configs can target different plans on the same site.
 
 `gateway.config.json` is re-read when its modification time changes, so edits apply on the next request without a restart. Every response carries an `x-request-id` (or echoes the one you send), and each request writes one JSON log line with `queue_ms`, `first_token_ms` and `ms` — never message content. Set `LOG_LEVEL=silent` to turn that off. `/debug/sites` also shows the last 20 results per provider, and `/debug/conversations` lists the live conversation pages.
 

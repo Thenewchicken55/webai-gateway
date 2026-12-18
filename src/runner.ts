@@ -4,6 +4,7 @@ import { SerialQueue } from './queue.js';
 import type { ProviderConfig } from './providers.js';
 import type { ChatMessage } from './prompt.js';
 import { completeWithProvider, type CompletionOptions } from './browser/web-ai.js';
+import type { Attachment } from './attachments.js';
 
 export type RunOptions = {
   signal?: AbortSignal;
@@ -11,6 +12,8 @@ export type RunOptions = {
   onStart?: () => void;
   conversationId?: string;
   profile?: string;
+  /** Images/files to upload on the site before the prompt is sent. */
+  attachments?: Attachment[];
 };
 
 export type RunRecord = { at: number; ok: boolean; ms: number; code?: string };

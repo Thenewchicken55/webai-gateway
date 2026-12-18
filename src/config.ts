@@ -1,7 +1,16 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { providerIds, providers, type ProviderConfig, type ProviderId, type ProviderSelectors } from './providers.js';
+import {
+  buildCustomProvider,
+  providerIds,
+  providers,
+  registerCustomProviders,
+  type ProviderConfig,
+  type ProviderId,
+  type ProviderSelectors,
+} from './providers.js';
+import { AUTO_MODEL_IDS } from './router.js';
 
 const bool = (value: string | undefined, fallback: boolean) =>
   value === undefined ? fallback : ['true', '1', 'yes'].includes(value.toLowerCase());
@@ -19,6 +28,8 @@ export type ProviderSettings = {
   /** Queued + running requests allowed before 429 queue_full. */
   maxQueue: number;
   readyTimeoutMs: number;
+  /** How long an attachment upload may take before the prompt is sent anyway. */
+  uploadTimeoutMs: number;
   firstTokenTimeoutMs: number;
   maxResponseMs: number;
   /** Text unchanged for this long (and no stop button) means the reply is done. */
@@ -28,6 +39,13 @@ export type ProviderSettings = {
   maxRequestsPerBrowser: number;
   /** Visible text of the model option to pick before each new chat. */
   model?: string;
+  /**
+   * Sites that re-render a reply while it streams (closing markdown, collapsing
+   * "thinking" panels) cannot be streamed incrementally without the client
+   * seeing text that later changes. Such a site sends the whole answer as one
+   * delta once the turn is done.
+   */
+  streamFinal: boolean;
   selectors: ProviderSelectors;
 };
 
@@ -37,18 +55,78 @@ export type ProviderOverride = Partial<Omit<ProviderSettings, 'selectors'>> & {
 
 const configFile = path.resolve(process.env.CONFIG_FILE ?? './gateway.config.json');
 
-const readOverrides = (file: string): Record<string, ProviderOverride> => {
+type ConfigFile = {
+  sites?: Record<string, ProviderOverride>;
+  providers?: Record<string, unknown>;
+  router?: Record<string, unknown>;
+};
+
+const readConfigFile = (file: string): ConfigFile => {
   if (!existsSync(file)) return {};
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { sites?: Record<string, ProviderOverride> };
-    return parsed.sites ?? {};
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as ConfigFile;
+    return parsed && typeof parsed === 'object' ? parsed : {};
   } catch (error) {
     console.warn(`Ignoring unreadable ${file}: ${error instanceof Error ? error.message : String(error)}`);
     return {};
   }
 };
 
-const overrides = readOverrides(configFile);
+const initial = readConfigFile(configFile);
+const overrides: Record<string, ProviderOverride> = initial.sites ?? {};
+
+/** Every `providers` entry in the config file, validated; bad ones are logged and skipped. */
+function readCustomProviders(parsed: ConfigFile): ProviderConfig[] {
+  const list: ProviderConfig[] = [];
+  for (const [id, entry] of Object.entries(parsed.providers ?? {})) {
+    const built = buildCustomProvider(id, entry);
+    if (built.provider) list.push(built.provider);
+    else console.warn(`Ignoring providers.${id} in ${configFile}: ${built.error}`);
+  }
+  return list;
+}
+
+registerCustomProviders(readCustomProviders(initial));
+
+/** Shared routing settings for the `auto` model and cross-provider failover. */
+export type RouterSettings = {
+  /** Preferred provider order for `auto`; empty means every enabled provider in registry order. */
+  order: string[];
+  maxAttempts: number;
+  /** Skip a provider this long after it reports a usage limit or login wall. */
+  cooldownMs: number;
+  /** Let a request pinned to one provider continue on another when it fails. */
+  fallback: boolean;
+  /** Keep a conversation on the provider that served its last turn. */
+  sticky: boolean;
+};
+
+export const DEFAULT_ROUTER: RouterSettings = {
+  order: [],
+  maxAttempts: 5,
+  cooldownMs: 15 * 60_000,
+  fallback: true,
+  sticky: true,
+};
+
+/** Pure so config-file routing can be unit-tested. */
+export function buildRouterSettings(input: unknown = {}): RouterSettings {
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const order = Array.isArray(raw.order) ? raw.order.filter((entry): entry is string => typeof entry === 'string') : [];
+  const count = Number(raw.maxAttempts);
+  const cooldown = Number(raw.cooldownMs);
+  const bool = (key: keyof typeof DEFAULT_ROUTER, fallbackValue: boolean) =>
+    typeof raw[key] === 'boolean' ? (raw[key] as boolean) : fallbackValue;
+  return {
+    order: order.map((id) => id.trim().toLowerCase()).filter(Boolean),
+    maxAttempts: Number.isInteger(count) && count > 0 ? Math.min(count, 10) : DEFAULT_ROUTER.maxAttempts,
+    cooldownMs: Number.isFinite(cooldown) && cooldown >= 0 ? cooldown : DEFAULT_ROUTER.cooldownMs,
+    fallback: bool('fallback', DEFAULT_ROUTER.fallback),
+    sticky: bool('sticky', DEFAULT_ROUTER.sticky),
+  };
+}
+
+export const routerSettings: RouterSettings = buildRouterSettings(initial.router);
 let overridesMtime = (() => {
   try {
     return statSync(configFile).mtimeMs;
@@ -67,9 +145,11 @@ export function refreshConfig(): void {
   }
   if (mtime === overridesMtime) return;
   overridesMtime = mtime;
-  const next = readOverrides(configFile);
+  const next = readConfigFile(configFile);
   for (const key of Object.keys(overrides)) delete overrides[key];
-  Object.assign(overrides, next);
+  Object.assign(overrides, next.sites ?? {});
+  registerCustomProviders(readCustomProviders(next));
+  Object.assign(routerSettings, buildRouterSettings(next.router));
   settingsCache.clear();
 }
 
@@ -135,6 +215,16 @@ export const config = {
   logLevel: (process.env.LOG_LEVEL ?? 'info').toLowerCase() === 'silent' ? ('silent' as const) : ('info' as const),
   conversationTtlMs: positiveInt(process.env.CONVERSATION_TTL_MS, 1_800_000),
   maxConversations: positiveInt(process.env.MAX_CONVERSATIONS, 8),
+  // Base64 inflates by 4/3 and must fit inside MAX_BODY_BYTES (2 MB by default),
+  // so the default upload budget leaves room for the prompt text around it.
+  maxUploadBytes: positiveInt(process.env.MAX_UPLOAD_BYTES, 1_400_000),
+  maxUploadFiles: positiveInt(process.env.MAX_UPLOAD_FILES, 10),
+  allowRemoteImages: bool(process.env.ALLOW_REMOTE_IMAGES, false),
+  remoteImageAllowlist: (process.env.REMOTE_IMAGE_ALLOWLIST ?? '')
+    .split(',')
+    .map((host) => host.trim().toLowerCase())
+    .filter(Boolean),
+  remoteImageTimeoutMs: positiveInt(process.env.REMOTE_IMAGE_TIMEOUT_MS, 10_000),
   toolEmulation: bool(process.env.TOOL_EMULATION, false),
 };
 
@@ -170,11 +260,13 @@ export function buildProviderSettings(provider: ProviderConfig, override: Provid
     minDelayMs: override.minDelayMs ?? 5_000,
     maxQueue: override.maxQueue ?? 8,
     readyTimeoutMs: override.readyTimeoutMs ?? 20_000,
+    uploadTimeoutMs: override.uploadTimeoutMs ?? 60_000,
     firstTokenTimeoutMs: override.firstTokenTimeoutMs ?? 60_000,
     maxResponseMs: override.maxResponseMs ?? config.requestTimeoutMs,
     settleMs: override.settleMs ?? 2_500,
     pollMs: override.pollMs ?? 250,
     maxRequestsPerBrowser: override.maxRequestsPerBrowser ?? positiveInt(process.env.MAX_REQUESTS_PER_BROWSER, 200),
+    streamFinal: override.streamFinal ?? provider.streamFinal ?? false,
     ...(model ? { model } : {}),
     selectors: buildSelectors(provider.selectors, override.selectors),
   };
@@ -183,12 +275,20 @@ export function buildProviderSettings(provider: ProviderConfig, override: Provid
 export function providerConfig(id: ProviderId): ProviderSettings {
   const cached = settingsCache.get(id);
   if (cached) return cached;
-  const settings = buildProviderSettings(providers[id], overrides[id]);
+  const provider = providers[id];
+  if (!provider) throw new Error(`Unknown provider: ${id}`);
+  const settings = buildProviderSettings(provider, overrides[id]);
   settingsCache.set(id, settings);
   return settings;
 }
 
-export const enabledProviderIds = (): ProviderId[] => providerIds.filter((id) => providerConfig(id).enabled);
+export const enabledProviderIds = (): ProviderId[] => providerIds().filter((id) => providerConfig(id).enabled);
+
+/** Model ids `/v1/models` advertises: every enabled provider plus `auto` when there are two or more. */
+export const listedModelIds = (): string[] => {
+  const enabled = enabledProviderIds();
+  return enabled.length > 1 ? [...enabled, AUTO_MODEL_IDS[0]] : enabled;
+};
 
 export function writeApiKeyFile(file = config.apiKeyFile): string {
   const key = `webai-${randomBytes(32).toString('base64url')}`;

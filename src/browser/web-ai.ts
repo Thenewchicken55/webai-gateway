@@ -9,10 +9,12 @@ import {
   RateLimited,
   ResponseTimeout,
   StreamRewritten,
+  UnsupportedFeature,
   abortError,
 } from '../errors.js';
 import { logEvent } from '../log.js';
 import { flattenMessages, type ChatMessage } from '../prompt.js';
+import type { Attachment } from '../attachments.js';
 import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '../providers.js';
 import { captureArtifacts } from './debug.js';
 import { getPage, noteRequest, releaseBrowser, sanitizeProfile, shouldRecycle } from './browser.js';
@@ -25,6 +27,8 @@ export type CompletionOptions = {
   conversationId?: string;
   /** Account profile selected with `x-profile` (default keeps the old layout). */
   profile?: string;
+  /** Images/files to upload on the site before the prompt is sent. */
+  attachments?: Attachment[];
 };
 
 /** Everything the adapter needs for one provider, injectable for tests. */
@@ -207,8 +211,106 @@ async function replyText(page: Page, selectors: ProviderSelectors): Promise<stri
   return extractMarkdownLast(page.locator(selector)).catch(() => '');
 }
 
-async function sendPrompt(page: Page, provider: ProviderConfig, runtime: ChatRuntime, prompt: string): Promise<void> {
+/**
+ * Upload attachments through the site's file input before the prompt is typed,
+ * so the site has them attached when it sends. Hidden inputs work: browsers let
+ * automation set files on them, and the UI's own preview follows.
+ */
+async function attachFiles(
+  page: Page,
+  provider: ProviderConfig,
+  selectors: ProviderSelectors,
+  attachments: Attachment[],
+  settings: ProviderSettings,
+): Promise<void> {
+  const selector = joinSelectors(selectors.fileInput);
+  const input = selector ? page.locator(selector).first() : undefined;
+  if (!input || (await input.count()) === 0) {
+    throw new UnsupportedFeature(
+      `${provider.label}: this request has ${attachments.length} attachment(s) but the site exposes no file input. Set sites.${provider.id}.selectors.fileInput or send text only.`,
+      provider.id,
+    );
+  }
+  try {
+    await input.setInputFiles(
+      attachments.map((attachment) => ({
+        name: attachment.name,
+        mimeType: attachment.mime,
+        buffer: attachment.data,
+      })),
+    );
+  } catch (error) {
+    const detail = error instanceof Error ? error.message.split('\n')[0] : String(error);
+    throw new AdapterError(`${provider.label}: the site rejected the upload (${detail})`, provider.id);
+  }
+  if (!(await waitForUploads(page, selectors, attachments, settings.uploadTimeoutMs))) {
+    throw new AdapterError(
+      `${provider.label}: the file upload never finished (still uploading or send stayed disabled after ${settings.uploadTimeoutMs}ms). Guest sessions often cannot upload; sign in with \`bun run login ${provider.id}\` or send text only.`,
+      provider.id,
+    );
+  }
+}
+
+/** Upload-progress chatter ("Uploading image: 50%") that means the send button is not ready yet. */
+const UPLOADING_RE = /uploading|upload in progress|preparing (?:image|file|attachment)/i;
+
+/**
+ * Typing and sending while the site is still receiving the file drops the send
+ * (Gemini disabled its send button at 50% and the turn then timed out). Wait
+ * until the page stops saying it is uploading and the send button is enabled.
+ */
+async function waitForUploads(
+  page: Page,
+  selectors: ProviderSelectors,
+  attachments: Attachment[],
+  timeoutMs: number,
+): Promise<boolean> {
+  const sendSelector = joinSelectors(selectors.send);
+  const deadline = Date.now() + Math.max(1_000, timeoutMs);
+  // Nothing shows up in the DOM at the instant `setInputFiles` returns, so give
+  // the site a beat to render a chip or progress text before judging its state.
+  const registerBy = Math.min(deadline, Date.now() + 5_000);
+  let registered = false;
+  while (Date.now() < registerBy) {
+    const body = await page.evaluate(bodyTailFn).catch(() => '');
+    if (UPLOADING_RE.test(body) || attachments.some((attachment) => body.includes(attachment.name))) {
+      registered = true;
+      break;
+    }
+    await sleep(250);
+  }
+  // A site that never mentions the file accepted the input without using it.
+  if (!registered) return false;
+  let quietSince: number | undefined;
+  while (Date.now() < deadline) {
+    const busy = UPLOADING_RE.test(await page.evaluate(bodyTailFn).catch(() => ''));
+    const ready = sendSelector
+      ? await page
+          .locator(sendSelector)
+          .first()
+          .isEnabled()
+          .catch(() => true)
+      : true;
+    if (!busy && ready) {
+      quietSince ??= Date.now();
+      if (Date.now() - quietSince >= 1_200) return true;
+    } else {
+      quietSince = undefined;
+    }
+    await sleep(400);
+  }
+  return false;
+}
+
+async function sendPrompt(
+  page: Page,
+  provider: ProviderConfig,
+  runtime: ChatRuntime,
+  prompt: string,
+  attachments: Attachment[] = [],
+): Promise<void> {
   const { settings, selectors } = runtime;
+  if (attachments.length) await attachFiles(page, provider, selectors, attachments, settings);
   const input = page.locator(joinSelectors(selectors.input)).first();
   await input.waitFor({ state: 'visible', timeout: settings.readyTimeoutMs });
   try {
@@ -419,10 +521,12 @@ async function streamReply(
     if (text && text !== lastText) {
       lastText = text;
       lastChangeAt = Date.now();
-      const stable = options.onDelta ? stableStreamPrefix(text) : '';
-      if (stable.length > emitted.length && stable.startsWith(emitted)) {
-        options.onDelta?.(stable.slice(emitted.length));
-        emitted = stable;
+      if (options.onDelta && !settings.streamFinal) {
+        const stable = stableStreamPrefix(text);
+        if (stable.length > emitted.length && stable.startsWith(emitted)) {
+          options.onDelta(stable.slice(emitted.length));
+          emitted = stable;
+        }
       }
     }
 
@@ -457,6 +561,13 @@ async function streamReply(
       throw new ResponseTimeout(`${provider.label}: response exceeded ${settings.maxResponseMs}ms`, provider.id);
     }
     await sleep(settings.pollMs);
+  }
+
+  // A site that rewrites as it renders keeps everything held back, so the
+  // client gets the finished answer in one delta and no rewrite can leak.
+  if (settings.streamFinal) {
+    if (lastText) options.onDelta?.(lastText);
+    return lastText;
   }
 
   // The reply is final now: emit what was held back, or fail loudly if the page
@@ -499,7 +610,7 @@ export async function runTurn(
   await ensureReady(page, provider, runtime);
   if (open) await selectModel(page, provider, runtime);
   const repliesBefore = await countReplies(page, runtime.selectors);
-  await sendPrompt(page, provider, runtime, prompt);
+  await sendPrompt(page, provider, runtime, prompt, options.attachments ?? []);
   return streamReply(page, provider, runtime, repliesBefore, options);
 }
 

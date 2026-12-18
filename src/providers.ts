@@ -1,14 +1,9 @@
-export type ProviderId =
-  | 'copilot'
-  | 'm365'
-  | 'chatgpt'
-  | 'claude'
-  | 'gemini'
-  | 'deepseek'
-  | 'grok'
-  | 'perplexity'
-  | 'devin'
-  | 'google-ai-studio';
+/**
+ * Provider ids are plain strings: the built-ins below plus any provider the
+ * user defines under `providers` in gateway.config.json, so a new free AI UI
+ * can be added without touching the code.
+ */
+export type ProviderId = string;
 
 export type ProviderSelectorGroup =
   | 'input'
@@ -20,13 +15,29 @@ export type ProviderSelectorGroup =
   | 'humanChallenge'
   | 'errorBanner'
   | 'modelOpen'
-  | 'model';
+  | 'model'
+  | 'fileInput';
 
 /**
  * Every group is a list of CSS alternatives (any match counts), which is what
  * `debug`/`doctor` report on and what `gateway.config.json` can override.
  */
 export type ProviderSelectors = Record<ProviderSelectorGroup, string[]>;
+
+/** Runtime list of the groups above, used to validate config-file providers. */
+export const SELECTOR_GROUPS: ProviderSelectorGroup[] = [
+  'input',
+  'send',
+  'stop',
+  'assistant',
+  'loggedOut',
+  'loggedIn',
+  'humanChallenge',
+  'errorBanner',
+  'modelOpen',
+  'model',
+  'fileInput',
+];
 
 export const GENERIC_CHALLENGE_SELECTORS = [
   'iframe[src*="challenges.cloudflare.com"]',
@@ -41,6 +52,8 @@ export const GENERIC_CHALLENGE_SELECTORS = [
 
 export type ProviderConfig = {
   id: ProviderId;
+  /** Defined in gateway.config.json rather than shipped with the gateway. */
+  custom?: boolean;
   label: string;
   url: string;
   /** Fresh-chat URL when it differs from the home URL. */
@@ -50,6 +63,8 @@ export type ProviderConfig = {
   /** URL patterns that identify a login redirect. */
   loginUrlPatterns: string[];
   selectors: ProviderSelectors;
+  /** Reply must finish before anything is streamed (see ProviderSettings.streamFinal). */
+  streamFinal?: boolean;
 };
 
 type ProviderInput = Omit<ProviderConfig, 'selectors'> & { selectors: Partial<ProviderSelectors> };
@@ -67,11 +82,12 @@ const define = ({ selectors, ...provider }: ProviderInput): ProviderConfig => ({
     errorBanner: ['[role="alert"]'],
     modelOpen: [],
     model: [],
+    fileInput: ['input[type="file"]'],
     ...selectors,
   },
 });
 
-export const providers: Record<ProviderId, ProviderConfig> = {
+const builtins: Record<string, ProviderConfig> = {
   copilot: define({
     id: 'copilot',
     label: 'Microsoft Copilot',
@@ -267,11 +283,215 @@ export const providers: Record<ProviderId, ProviderConfig> = {
       errorBanner: ['[role="alert"]'],
     },
   }),
+
+  qwen: define({
+    id: 'qwen',
+    label: 'Qwen Chat',
+    url: 'https://chat.qwen.ai/',
+    hostSuffixes: ['chat.qwen.ai', 'qwen.ai'],
+    loginUrlPatterns: ['/auth', 'login\\.qwen', 'accounts\\.qwen'],
+    selectors: {
+      input: ['textarea.message-input-textarea', 'textarea[placeholder*="Ask Qwen"]', 'textarea'],
+      send: ['#send-message-button', 'button[aria-label*="Send" i]', 'button[type="submit"]'],
+      stop: ['button[aria-label*="Stop" i]', '#stop-message-button'],
+      assistant: ['.markdown-content-container', 'div.chat-assistant', '[class*="markdown-content"]'],
+      // Qwen answers anonymously, so a visible composer is proof enough.
+      loggedOut: ['input[type="password"]'],
+      loggedIn: [],
+      errorBanner: ['[role="alert"]', '.ant-message-error'],
+      modelOpen: ['button[class*="model-select"]', '#model-selector'],
+      model: ['[role="option"]', 'div[class*="model-item"]'],
+    },
+  }),
+  zai: define({
+    id: 'zai',
+    label: 'Z.ai (GLM)',
+    url: 'https://chat.z.ai/',
+    hostSuffixes: ['chat.z.ai', 'z.ai'],
+    loginUrlPatterns: ['/auth', '/login', '/sign-in'],
+    selectors: {
+      input: ['textarea#chat-input', 'textarea[placeholder*="Send a Message"]', 'textarea'],
+      send: ['button[aria-label="Send Message"]', 'button[aria-label*="Send" i]', 'button#send-message-button'],
+      stop: ['button[aria-label*="Stop" i]', 'button:has-text("Stop")'],
+      assistant: ['div.chat-assistant', '.markdown-prose', '[class*="markdown"]'],
+      loggedOut: ['input[type="password"]'],
+      loggedIn: [],
+      errorBanner: ['[role="alert"]'],
+    },
+  }),
+  kimi: define({
+    id: 'kimi',
+    label: 'Kimi',
+    url: 'https://www.kimi.com/',
+    hostSuffixes: ['kimi.com', 'kimi.ai', 'moonshot.cn'],
+    loginUrlPatterns: ['/login', '/signin', '/auth'],
+    selectors: {
+      input: ['div.chat-input-editor[contenteditable="true"]', 'div[contenteditable="true"]', 'textarea'],
+      send: ['button[class*="send"]', 'div[class*="send-button"]', 'button[aria-label*="Send" i]'],
+      stop: ['button[aria-label*="Stop" i]', 'div[class*="stop"]'],
+      assistant: ['.markdown-container', '[class*="assistant-content"]', '[class*="markdown"]'],
+      loggedOut: ['input[type="password"]'],
+      loggedIn: [],
+      errorBanner: ['[role="alert"]'],
+    },
+  }),
+  brave: define({
+    id: 'brave',
+    label: 'Brave Ask (Leo)',
+    url: 'https://search.brave.com/ask',
+    hostSuffixes: ['search.brave.com', 'brave.com'],
+    loginUrlPatterns: ['accounts\\.brave', '/login'],
+    selectors: {
+      input: ['textarea#tap-input-field', 'textarea[placeholder*="Ask anything"]', 'textarea'],
+      send: ['button[aria-label="Ask"]', 'button:has-text("Ask")'],
+      stop: ['button[aria-label*="Stop" i]'],
+      assistant: ['.snippet[data-type="ai"], .tap-response', '[class*="markdown"]'],
+      loggedOut: ['input[type="password"]'],
+      loggedIn: [],
+      errorBanner: ['[role="alert"]'],
+    },
+  }),
+  duckduckgo: define({
+    id: 'duckduckgo',
+    label: 'Duck.ai',
+    url: 'https://duck.ai/',
+    hostSuffixes: ['duck.ai', 'duckduckgo.com'],
+    loginUrlPatterns: ['/login', '/signin'],
+    selectors: {
+      input: ['textarea[placeholder*="Ask anything"]', 'textarea'],
+      send: ['button[aria-label="Ask"]', 'button:has-text("Ask")'],
+      stop: ['button[aria-label*="Stop generating" i]', 'button[aria-label*="Stop" i]'],
+      assistant: ['[data-testid="llm-response"]', '[class*="markdown"]', '[data-testid="ai-chat-section"]'],
+      loggedOut: ['input[type="password"]'],
+      loggedIn: [],
+      errorBanner: ['[role="alert"]'],
+    },
+  }),
+  lumo: define({
+    id: 'lumo',
+    label: 'Proton Lumo',
+    url: 'https://lumo.proton.me/',
+    // Lumo re-renders the markdown as it grows, so a delta stream would be
+    // rewritten mid-flight; send the finished reply as one chunk instead.
+    streamFinal: true,
+    hostSuffixes: ['lumo.proton.me', 'proton.me'],
+    loginUrlPatterns: ['account\\.proton', '/login', '/signup'],
+    selectors: {
+      input: ['textarea.composer', 'textarea[placeholder*="Ask anything"]', 'textarea'],
+      send: ['button[aria-label*="Send" i]', 'button[data-testid*="send" i]'],
+      stop: [],
+      // `.lumo-markdown` also wraps the user's own bubble, which would count as
+      // a reply and echo the prompt back.
+      assistant: ['div.assistant-msg-container div.progressive-markdown-content', 'div.progressive-markdown-content'],
+      loggedOut: ['input[type="password"]'],
+      loggedIn: [],
+      errorBanner: ['[role="alert"]'],
+    },
+  }),
+  'google-ai-mode': define({
+    id: 'google-ai-mode',
+    label: 'Google AI Mode',
+    url: 'https://www.google.com/search?udm=50&aep=11',
+    hostSuffixes: ['google.com', 'googleusercontent.com'],
+    loginUrlPatterns: ['accounts\\.google\\.com', '/ServiceLogin'],
+    selectors: {
+      input: ['textarea.ITIRGe', 'textarea[placeholder*="Ask anything"]', 'textarea'],
+      send: ['button[aria-label*="Send" i]', 'button[type="submit"]'],
+      stop: ['button[aria-label*="Stop" i]', 'button:has-text("Stop")'],
+      assistant: ['div.sUKAcb', '[data-attrid]', 'main'],
+      loggedOut: ['input[type="password"]'],
+      loggedIn: [],
+      errorBanner: ['[role="alert"]'],
+    },
+  }),
 };
 
-export const providerIds = Object.keys(providers) as ProviderId[];
+/**
+ * Built-ins plus anything registered from `gateway.config.json`. Built-ins keep
+ * their shipped definitions; a custom provider may not shadow one.
+ */
+export const providers: Record<string, ProviderConfig> = { ...builtins };
 
-const aliases: Record<string, ProviderId> = {
+export const builtinProviderIds = Object.keys(builtins);
+
+/** Provider ids in registry order (built-ins first, then custom ones). */
+export const providerIds = (): string[] => Object.keys(providers);
+
+const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+const stringList = (value: unknown): string[] | undefined =>
+  Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry.trim())
+    ? value.map((entry) => (entry as string).trim())
+    : undefined;
+
+const defaultLoginPatterns = ['/login', '/signin', '/sign-in', '/auth', '/sign_up'];
+
+/**
+ * Validates one `providers` entry from gateway.config.json. Unknown fields are
+ * ignored; a missing `input` or `assistant` group is an error, because a
+ * provider without them could never answer.
+ */
+export function buildCustomProvider(id: string, input: unknown): { provider?: ProviderConfig; error?: string } {
+  const key = id.trim().toLowerCase();
+  if (!ID_RE.test(key)) return { error: 'not a valid provider id (use a-z, 0-9 and dashes)' };
+  if (builtins[key])
+    return { error: `"${key}" is a built-in provider; override it under sites.${key}.selectors instead` };
+  if (aliases[key]) return { error: `"${key}" is a reserved alias of ${aliases[key]}` };
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return { error: 'expected an object' };
+
+  const raw = input as Record<string, unknown>;
+  const url = typeof raw.url === 'string' ? raw.url.trim() : '';
+  if (!/^https:\/\//.test(url)) return { error: 'url must be an absolute https URL' };
+  if (!raw.selectors || typeof raw.selectors !== 'object' || Array.isArray(raw.selectors))
+    return { error: 'selectors must be an object of selector groups' };
+
+  const groups = raw.selectors as Record<string, unknown>;
+  const selectors: Partial<ProviderSelectors> = {};
+  for (const [group, value] of Object.entries(groups)) {
+    if (!SELECTOR_GROUPS.includes(group as ProviderSelectorGroup)) {
+      return { error: `unknown selector group "${group}" (${SELECTOR_GROUPS.join(', ')})` };
+    }
+    const list = stringList(value);
+    if (!list) return { error: `selectors.${group} must be a non-empty array of strings` };
+    selectors[group as ProviderSelectorGroup] = list;
+  }
+  for (const required of ['input', 'assistant'] as const) {
+    if (!selectors[required]?.length) return { error: `selectors.${required} is required` };
+  }
+
+  const hostSuffixes = stringList(raw.hostSuffixes) ?? [];
+  if (!hostSuffixes.length) {
+    try {
+      const domain = new URL(url).hostname.replace(/^www\./, '');
+      if (domain) hostSuffixes.push(domain);
+    } catch {
+      /* validated above */
+    }
+  }
+
+  const newChatUrl = typeof raw.newChatUrl === 'string' && raw.newChatUrl.trim() ? raw.newChatUrl.trim() : undefined;
+  const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : key;
+  return {
+    provider: define({
+      id: key,
+      custom: true,
+      label,
+      url,
+      ...(newChatUrl ? { newChatUrl } : {}),
+      hostSuffixes,
+      loginUrlPatterns: stringList(raw.loginUrlPatterns) ?? defaultLoginPatterns,
+      selectors,
+    }),
+  };
+}
+
+/** Replace every custom provider with the ones from the current config file. */
+export function registerCustomProviders(list: ProviderConfig[]): void {
+  for (const id of Object.keys(providers)) if (!builtins[id]) delete providers[id];
+  for (const provider of list) providers[provider.id] = provider;
+}
+
+const aliases: Record<string, string> = {
   copilot: 'copilot',
   'microsoft-copilot': 'copilot',
   bing: 'copilot',
@@ -291,12 +511,34 @@ const aliases: Record<string, ProviderId> = {
   gemini: 'gemini',
   'ai-studio': 'google-ai-studio',
   'google-ai-studio': 'google-ai-studio',
+  'ai-mode': 'google-ai-mode',
   deepseek: 'deepseek',
   grok: 'grok',
   xai: 'grok',
   perplexity: 'perplexity',
   pplx: 'perplexity',
   devin: 'devin',
+  qwen: 'qwen',
+  tongyi: 'qwen',
+  'qwen-chat': 'qwen',
+  zai: 'zai',
+  'z-ai': 'zai',
+  glm: 'zai',
+  chatglm: 'zai',
+  zhipu: 'zai',
+  kimi: 'kimi',
+  moonshot: 'kimi',
+  brave: 'brave',
+  leo: 'brave',
+  'brave-ask': 'brave',
+  duckduckgo: 'duckduckgo',
+  duck: 'duckduckgo',
+  'duck-ai': 'duckduckgo',
+  'duck.ai': 'duckduckgo',
+  ddg: 'duckduckgo',
+  lumo: 'lumo',
+  proton: 'lumo',
+  'proton-lumo': 'lumo',
 };
 
 export function resolveProvider(model: string): ProviderConfig {
@@ -306,7 +548,8 @@ export function resolveProvider(model: string): ProviderConfig {
     .replace(/^webai\//, '')
     .replaceAll('_', '-')
     .replaceAll(' ', '-');
-  const id = aliases[normalized];
-  if (!id) throw new Error(`Unsupported provider/model: ${model}`);
-  return providers[id];
+  const id = aliases[normalized] ?? normalized;
+  const provider = providers[id];
+  if (!provider) throw new Error(`Unsupported provider/model: ${model}`);
+  return provider;
 }

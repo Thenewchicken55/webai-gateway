@@ -1,18 +1,43 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { z } from 'zod';
-import { config, providerConfig, refreshConfig, type AuthState } from '../config.js';
+import {
+  config,
+  enabledProviderIds,
+  listedModelIds,
+  providerConfig,
+  refreshConfig,
+  routerSettings,
+  type AuthState,
+} from '../config.js';
 import { BadRequest, GatewayError, SiteDisabled, UnsupportedFeature } from '../errors.js';
 import { logEvent, newRequestId } from '../log.js';
+import { metricsSnapshot, recordCompletion } from '../metrics.js';
 import { conversationStats, resetConversation, sanitizeConversationId, sweepConversations } from '../conversations.js';
 import { emulationInstruction, normalizeTools, parseToolReply } from '../tools.js';
 import { estimateTokens, type ChatMessage } from '../prompt.js';
-import { providerIds, providers, resolveProvider, type ProviderConfig, type ProviderId } from '../providers.js';
+import { parseContentParts, type Attachment } from '../attachments.js';
+import { providers, resolveProvider, type ProviderConfig, type ProviderId } from '../providers.js';
+import {
+  canFailover,
+  coolingUntil,
+  forgetSite,
+  isAutoModel,
+  logFailover,
+  noteFailure,
+  noteSuccess,
+  planAttempts,
+  rememberSite,
+  stickySite,
+} from '../router.js';
 import { ProviderRunner, type CompleteFn } from '../runner.js';
 import { captureProvider, checkProvider, selectorReport } from '../browser/web-ai.js';
 import { isBrowserOpen, releaseBrowser, releaseProvider, sanitizeProfile } from '../browser/browser.js';
 import type { CompletionChunk, OpenAIError } from './types.js';
+
+const chatUi = readFileSync(new URL('./ui.html', import.meta.url), 'utf8');
 
 const contentPartSchema = z.object({ type: z.string().optional(), text: z.string().optional() }).passthrough();
 const requestSchema = z
@@ -71,8 +96,41 @@ function normalizeContent(content: string | { type?: string; text?: string; [key
     .join('\n');
 }
 
-const normalizeMessages = (messages: ParsedMessage[]): ChatMessage[] =>
-  messages.map(({ role, content }) => ({ role, content: normalizeContent(content) }));
+/**
+ * Splits content parts into prompt text and uploads. Attachments are decoded
+ * once here so the adapter never parses base64, and the size/count limits are
+ * enforced across the whole request.
+ */
+const normalizeMessages = async (
+  messages: ParsedMessage[],
+  remoteFetch?: typeof fetch,
+): Promise<{ messages: ChatMessage[]; attachments: Attachment[] }> => {
+  const attachments: Attachment[] = [];
+  let remainingBytes = config.maxUploadBytes;
+  const normalized = [];
+  for (const { role, content } of messages) {
+    if (typeof content === 'string') {
+      normalized.push({ role, content });
+      continue;
+    }
+    const parsed = await parseContentParts(content, {
+      maxBytes: remainingBytes,
+      maxFiles: config.maxUploadFiles - attachments.length,
+      remote: {
+        enabled: config.allowRemoteImages,
+        allowHosts: config.remoteImageAllowlist,
+        maxBytes: Math.min(remainingBytes, config.maxUploadBytes),
+        timeoutMs: config.remoteImageTimeoutMs,
+        ...(remoteFetch ? { fetchImpl: remoteFetch } : {}),
+      },
+    });
+    if (parsed.error) throw new BadRequest(`Attachments rejected: ${parsed.error}`);
+    attachments.push(...parsed.attachments);
+    remainingBytes -= parsed.attachments.reduce((sum, attachment) => sum + attachment.data.length, 0);
+    normalized.push({ role, content: parsed.text || '[empty message]' });
+  }
+  return { messages: normalized, attachments };
+};
 
 const jsonResponse = (payload: unknown, status: number, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json', ...headers } });
@@ -192,9 +250,12 @@ export type AppOptions = {
   auth?: AuthState;
   /** Browser work for completions; injectable so route tests need no browser. */
   complete?: CompleteFn;
+  /** Remote image fetcher; injectable so tests never touch the network. */
+  remoteFetch?: typeof fetch;
 };
 
 export function createApp(options: AppOptions = {}) {
+  const { remoteFetch } = options;
   const auth = options.auth ?? config.auth;
   const newRunner = (provider: ProviderConfig) =>
     options.complete ? new ProviderRunner(provider, options.complete) : new ProviderRunner(provider);
@@ -283,27 +344,32 @@ export function createApp(options: AppOptions = {}) {
     return runner;
   };
 
+  // A browser gets the built-in chat page; API clients keep the JSON index.
+  const wantsHtml = (c: Context) => (c.req.header('accept') ?? '').includes('text/html');
+  app.get('/ui', (c) => c.html(chatUi));
   app.get('/', (c) =>
-    c.json({
-      name: 'webai-gateway',
-      status: 'ok',
-      endpoints: ['/health', '/v1/models', '/v1/chat/completions', '/debug/sites', '/debug/conversations'],
-    }),
+    wantsHtml(c)
+      ? c.html(chatUi)
+      : c.json({
+          name: 'webai-gateway',
+          status: 'ok',
+          endpoints: ['/ui', '/health', '/v1/models', '/v1/chat/completions', '/debug/sites', '/debug/conversations'],
+        }),
   );
   app.get('/health', (c) =>
     c.json({
       status: auth.mode === 'misconfigured' ? 'error' : 'ok',
       browser: 'persistent-playwright',
       authentication: auth.mode,
+      providers: enabledProviderIds().length,
+      busy: [...runners.values()].filter((runner) => runner.busy).length,
     }),
   );
   app.get('/healthz', (c) => c.json({ ok: true }));
   app.get('/v1/models', (c) =>
     c.json({
       object: 'list',
-      data: providerIds
-        .filter((id) => providerConfig(id).enabled)
-        .map((id) => ({ id, object: 'model', owned_by: 'webai-gateway' })),
+      data: listedModelIds().map((id) => ({ id, object: 'model', owned_by: 'webai-gateway' })),
     }),
   );
 
@@ -348,14 +414,52 @@ export function createApp(options: AppOptions = {}) {
     );
     const profileHeader = c.req.header('x-profile');
     const profile = profileHeader ? sanitizeProfile(profileHeader) : undefined;
-    let provider: ProviderConfig;
-    try {
-      provider = resolveProvider(model);
-    } catch (error) {
-      return errorResponse(new BadRequest(error instanceof Error ? error.message : 'Unsupported provider'));
+    const auto = isAutoModel(model);
+    let requested: ProviderConfig | null = null;
+    if (!auto) {
+      try {
+        requested = resolveProvider(model);
+      } catch (error) {
+        return errorResponse(new BadRequest(error instanceof Error ? error.message : 'Unsupported provider'));
+      }
+      if (!providerConfig(requested.id).enabled)
+        return errorResponse(new SiteDisabled(`${requested.label} is disabled in ${config.configFile}`, requested.id));
     }
-    const runner = runnerFor(provider);
-    if (!runner)
+    const enabled = enabledProviderIds()
+      .map((id) => providers[id])
+      .filter((provider): provider is ProviderConfig => provider !== undefined);
+    if (!enabled.length) return errorResponse(new BadRequest('No providers are enabled in gateway.config.json'));
+    const conversationKey =
+      conversationId && routerSettings.sticky ? `${profile ?? 'default'}::${conversationId}` : undefined;
+    const plan = planAttempts({
+      requested,
+      enabled,
+      order: routerSettings.order,
+      fallback: routerSettings.fallback,
+      maxAttempts: routerSettings.maxAttempts,
+      ...(conversationKey ? { stickyId: stickySite(conversationKey, config.conversationTtlMs) } : {}),
+    });
+    let provider = plan.providers[0];
+    /** Reset a site's chat page so the next turn there starts from the full history. */
+    const handOff = async (id: string) => {
+      if (conversationId) await resetConversation(id, conversationId, profile ?? 'default');
+    };
+    const runnerAttempts = plan.providers.map((candidate) => ({ candidate, runner: runnerFor(candidate) }));
+    /**
+     * A failed request reports the first site's failure (what the caller asked
+     * for, or `auto`'s first pick) plus every site it visited. Reporting only
+     * the last site blamed an unrelated login wall for an upload problem.
+     */
+    let firstError: unknown;
+    const finalFailure = (error: unknown) => {
+      firstError ??= error;
+      const reported = firstError instanceof GatewayError ? firstError : error;
+      if (plan.providers.length > 1 && reported instanceof GatewayError) {
+        reported.message = `${reported.message} [tried: ${plan.providers.map((candidate) => candidate.id).join(', ')}]`;
+      }
+      return reported;
+    };
+    if (runnerAttempts.every((attempt) => !attempt.runner))
       return errorResponse(new SiteDisabled(`${provider.label} is disabled in ${config.configFile}`, provider.id));
 
     const id = `chatcmpl-${randomUUID()}`;
@@ -372,7 +476,7 @@ export function createApp(options: AppOptions = {}) {
         ),
       );
     }
-    const messages = normalizeMessages(parsed.data.messages);
+    const { messages, attachments } = await normalizeMessages(parsed.data.messages, remoteFetch);
     if (emulatedTools.length) messages.unshift({ role: 'system', content: emulationInstruction(emulatedTools) });
     const queuedAt = Date.now();
     let startedAt: number | undefined;
@@ -389,11 +493,19 @@ export function createApp(options: AppOptions = {}) {
       timer = undefined;
     };
     const logCompletion = (outcome: 'ok' | 'error', extra: Record<string, unknown> = {}) => {
+      recordCompletion({
+        site: provider.id,
+        ok: outcome === 'ok',
+        code: extra.code as string | undefined,
+        ms: startedAt ? Date.now() - startedAt : null,
+        queuedMs: startedAt ? startedAt - queuedAt : null,
+      });
       logEvent({
         event: 'completion',
         id: requestId,
         site: provider.id,
         model,
+        auto: auto || undefined,
         stream,
         conversation: conversationId ?? null,
         profile: profile ?? 'default',
@@ -407,20 +519,49 @@ export function createApp(options: AppOptions = {}) {
     c.req.raw.signal.addEventListener('abort', () => controller.abort(), { once: true });
 
     if (!stream) {
-      let answer: string;
-      try {
-        answer = await runner.run(messages, {
-          signal: controller.signal,
-          onStart: startTimer,
-          ...(conversationId ? { conversationId } : {}),
-          ...(profile ? { profile } : {}),
-        });
-      } catch (error) {
+      let answer: string | undefined;
+      let lastError: unknown;
+      for (const [attempt, step] of runnerAttempts.entries()) {
+        if (!step.runner) {
+          lastError = new SiteDisabled(
+            `${step.candidate.label} is disabled in ${config.configFile}`,
+            step.candidate.id,
+          );
+          continue;
+        }
+        try {
+          if (attempt > 0) await handOff(step.candidate.id);
+          answer = await step.runner.run(messages, {
+            signal: controller.signal,
+            onStart: startTimer,
+            ...(conversationId ? { conversationId } : {}),
+            ...(profile ? { profile } : {}),
+            ...(attachments.length ? { attachments } : {}),
+          });
+          provider = step.candidate;
+          noteSuccess(provider.id);
+          break;
+        } catch (error) {
+          firstError ??= error;
+          lastError = error;
+          const next = runnerAttempts[attempt + 1];
+          if (!canFailover(error) || !next || controller.signal.aborted) break;
+          recordCompletion({
+            site: step.candidate.id,
+            ok: false,
+            code: error instanceof GatewayError ? error.code : undefined,
+          });
+          noteFailure(step.candidate.id, error);
+          logFailover(step.candidate.id, next.candidate.id, error, attempt + 1);
+        }
+      }
+      if (answer === undefined) {
         stopTimer();
-        logCompletion('error', { code: error instanceof GatewayError ? error.code : 'server_error' });
-        return errorResponse(error, controller.signal.aborted);
+        logCompletion('error', { code: lastError instanceof GatewayError ? lastError.code : 'server_error' });
+        return errorResponse(finalFailure(lastError), controller.signal.aborted);
       }
       stopTimer();
+      if (conversationKey) rememberSite(conversationKey, provider.id);
       logCompletion('ok');
       if (emulatedTools.length) {
         const reply = parseToolReply(answer);
@@ -429,6 +570,7 @@ export function createApp(options: AppOptions = {}) {
           type: 'function' as const,
           function: call,
         }));
+        c.header('x-webai-provider', provider.id);
         return c.json({
           id,
           object: 'chat.completion',
@@ -446,6 +588,7 @@ export function createApp(options: AppOptions = {}) {
           usage: usageOf(messages, answer),
         });
       }
+      c.header('x-webai-provider', provider.id);
       return c.json({
         id,
         object: 'chat.completion',
@@ -456,40 +599,93 @@ export function createApp(options: AppOptions = {}) {
       });
     }
 
-    const channel = new DeltaChannel();
-    let job: Promise<string>;
-    try {
-      job = runner.run(messages, {
-        signal: controller.signal,
-        onStart: startTimer,
-        ...(conversationId ? { conversationId } : {}),
-        ...(profile ? { profile } : {}),
-        onDelta: (delta) => {
-          firstTokenAt ??= Date.now();
-          channel.push(delta);
-        },
+    // Try providers until one produces its first delta. Failures before that
+    // point are safe to hand over: no text has reached the client yet.
+    let channel: DeltaChannel | undefined;
+    let job: Promise<string> | undefined;
+    let first: ChannelEvent | undefined;
+    let lastError: unknown;
+    for (const [attempt, step] of runnerAttempts.entries()) {
+      if (!step.runner) {
+        lastError = new SiteDisabled(`${step.candidate.label} is disabled in ${config.configFile}`, step.candidate.id);
+        continue;
+      }
+      if (attempt > 0) await handOff(step.candidate.id);
+      const attemptChannel = new DeltaChannel();
+      let attemptJob: Promise<string>;
+      try {
+        attemptJob = step.runner.run(messages, {
+          signal: controller.signal,
+          onStart: startTimer,
+          ...(conversationId ? { conversationId } : {}),
+          ...(profile ? { profile } : {}),
+          ...(attachments.length ? { attachments } : {}),
+          onDelta: (delta) => {
+            firstTokenAt ??= Date.now();
+            attemptChannel.push(delta);
+          },
+        });
+      } catch (error) {
+        firstError ??= error;
+        lastError = error;
+        const next = runnerAttempts[attempt + 1];
+        if (!canFailover(error) || !next) break;
+        recordCompletion({
+          site: step.candidate.id,
+          ok: false,
+          code: error instanceof GatewayError ? error.code : undefined,
+        });
+        noteFailure(step.candidate.id, error);
+        logFailover(step.candidate.id, next.candidate.id, error, attempt + 1);
+        continue;
+      }
+      // Pipe the job's outcome into the channel before waiting: a rejection
+      // has to wake `take()`, or a failed attempt would hang the request.
+      attemptJob.then(
+        () => attemptChannel.end(),
+        (error) => attemptChannel.end(error),
+      );
+      const event = await attemptChannel.take();
+      if ('value' in event) {
+        provider = step.candidate;
+        channel = attemptChannel;
+        job = attemptJob;
+        first = event;
+        noteSuccess(provider.id);
+        break;
+      }
+      lastError = ('done' in event ? event.error : undefined) ?? new BadRequest('The provider returned an empty reply');
+      firstError ??= lastError;
+      const next = runnerAttempts[attempt + 1];
+      if (!canFailover(lastError) || !next || controller.signal.aborted) break;
+      recordCompletion({
+        site: step.candidate.id,
+        ok: false,
+        code: lastError instanceof GatewayError ? lastError.code : 'server_error',
       });
-    } catch (error) {
-      stopTimer();
-      logCompletion('error', { code: error instanceof GatewayError ? error.code : 'server_error' });
-      return errorResponse(error);
+      noteFailure(step.candidate.id, lastError);
+      logFailover(step.candidate.id, next.candidate.id, lastError, attempt + 1);
     }
+    if (!channel || !job || !first) {
+      stopTimer();
+      logCompletion('error', { code: lastError instanceof GatewayError ? lastError.code : 'server_error' });
+      return errorResponse(finalFailure(lastError), controller.signal.aborted);
+    }
+    if (conversationKey) rememberSite(conversationKey, provider.id);
+    const activeChannel = channel;
     job.then(
       () => {
-        channel.end();
+        activeChannel.end();
         stopTimer();
         logCompletion('ok');
       },
       (error) => {
-        channel.end(error);
+        activeChannel.end(error);
         stopTimer();
         logCompletion('error', { code: error instanceof GatewayError ? error.code : 'server_error' });
       },
     );
-
-    // Wait for the first event so login/challenge/queue failures are real HTTP errors.
-    const first = await channel.take();
-    if ('done' in first && first.error) return errorResponse(first.error, controller.signal.aborted);
+    const firstEvent = first;
 
     const encoder = new TextEncoder();
     let clientGone = false;
@@ -520,7 +716,7 @@ export function createApp(options: AppOptions = {}) {
         )
           return;
 
-        let event: ChannelEvent = first;
+        let event: ChannelEvent = firstEvent;
         while (true) {
           if ('value' in event) {
             if (
@@ -554,7 +750,7 @@ export function createApp(options: AppOptions = {}) {
             });
             break;
           }
-          event = await channel.take();
+          event = await activeChannel.take();
         }
         send('[DONE]');
         try {
@@ -569,9 +765,18 @@ export function createApp(options: AppOptions = {}) {
       },
     });
     return new Response(body, {
-      headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' },
+      headers: {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+        'x-webai-provider': provider.id,
+      },
     });
   });
+
+  // Same auth gate as /debug: counters are not secret, but there is no reason
+  // to publish them on an open socket.
+  app.get('/metrics', requireKey, (c) => c.json(metricsSnapshot()));
 
   app.get('/debug/conversations', (c) => c.json(conversationStats()));
 
@@ -588,7 +793,10 @@ export function createApp(options: AppOptions = {}) {
     const profile = profileHeader ? sanitizeProfile(profileHeader) : 'default';
     // Closing the page mid-turn would break the running completion, so reset waits for the slot too.
     const runner = runnerFor(provider);
-    const reset = () => resetConversation(provider.id, id, profile);
+    const reset = () => {
+      forgetSite(`${profile}::${id}`);
+      return resetConversation(provider.id, id, profile);
+    };
     return c.json({ reset: await (runner ? runner.exclusive(reset) : reset()) });
   });
 
@@ -603,6 +811,7 @@ export function createApp(options: AppOptions = {}) {
             browser_open: isBrowserOpen(id),
             last_error: runner.lastError ?? null,
             last_ok: runner.lastOk ?? null,
+            cooldown_until: coolingUntil(id) ?? null,
             min_delay_ms: runner.minDelayMs,
             recent: runner.recent,
           },

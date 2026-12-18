@@ -19,6 +19,7 @@ to a working override.
 | `errorBanner` | Visible limit/error banners. |
 | `modelOpen` | Optional button that opens the model picker. |
 | `model` | Optional model options; `sites.<id>.model` picks one by visible text. |
+| `fileInput` | An `<input type="file">` (hidden is fine) used for image/file uploads. Defaults to any `input[type="file"]`. |
 
 Each group is an array of alternatives: the first match that exists is used, so
 several historical selectors can stay listed.
@@ -75,3 +76,24 @@ Per site in `gateway.config.json`:
 
 A site whose stop button disappears *before* the final render is handled by a
 150 ms grace period after the button goes, so the last chunk is not dropped.
+
+## Account-free providers (checked 2026-12-13)
+
+Composer selectors were verified on the live pages in a headless Chromium
+profile. Reply containers were verified only where a fresh profile could get an
+answer from the site; the rest are best effort until `bun run doctor <id>`
+confirms them.
+
+| Provider | Composer | Reply verified |
+|---|---|---|
+| `brave` | `textarea#tap-input-field` | yes (`div.message.assistant.llm-output`) |
+| `lumo` | `textarea.composer` | yes (`div.progressive-markdown-content`) |
+| `duckduckgo` | `textarea[placeholder*="Ask anything"]` | no (consent dialog on a new profile) |
+| `qwen` | `textarea.message-input-textarea` | no (reply never rendered anonymously) |
+| `zai` | `textarea#chat-input` | no (slider challenge) |
+| `kimi` | `div.chat-input-editor` | no (guest prompt turns into a login wall) |
+| `google-ai-mode` | `textarea.ITIRGe` | no (answer is slow and nested) |
+
+When one of these drifts, run `bun run doctor <id>`, copy the selector that
+matched from its report, and override it under `sites.<id>.selectors` instead of
+editing the code.

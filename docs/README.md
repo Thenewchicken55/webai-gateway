@@ -21,11 +21,15 @@ Task guides:
 
 ## Status
 
-Version `0.4.3`. Milestones 1–4 are implemented and tested against a mock chat
+Version `0.5.0`. Milestones 1–4 are implemented and tested against a mock chat
 page: typed errors, queues, profiles, conversations, model picker, tool
 emulation, logging/shutdown, debug artifacts, CLI, Biome. Copilot now follows
 Microsoft's move to `copilot.com`, and `login` verifies the saved session
-instead of assuming the window closed successfully. The Python gateway lives
+instead of assuming the window closed successfully. `0.5.0` adds the
+account-free providers (Qwen, Z.ai, Kimi, Brave Ask, Duck.ai, Proton Lumo,
+Google AI Mode), config-file custom providers, the `auto` model with
+cross-provider failover and conversation handoff, image/file uploads, and the
+`streamFinal` mode for sites that re-render as they stream. The Python gateway lives
 under [`../deprecated/webai-gateway/`](../deprecated/webai-gateway/) and is not
 maintained.
 

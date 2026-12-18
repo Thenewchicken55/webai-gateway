@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/server/routes.js';
 import { config } from '../src/config.js';
+import { NeedsHuman, RateLimited } from '../src/errors.js';
+import { clearRoutingState } from '../src/router.js';
+import { providers } from '../src/providers.js';
+import { resetMetrics } from '../src/metrics.js';
 
 test('generates and echoes request ids', async () => {
   const generated = await createApp().request('/health');
@@ -17,6 +21,8 @@ test('reports health', async () => {
     status: 'ok',
     browser: 'persistent-playwright',
     authentication: 'disabled',
+    providers: Object.keys(providers).length,
+    busy: 0,
   });
 });
 
@@ -164,4 +170,261 @@ test('debug routes refuse to touch a page while a completion runs', async () => 
   finish('done');
   const body = (await (await completion).json()) as { choices: { message: { content: string } }[] };
   assert.equal(body.choices[0].message.content, 'done');
+});
+
+test('auto fails over to the next provider after a usage limit', async () => {
+  clearRoutingState();
+  const calls: string[] = [];
+  const app = createApp({
+    complete: async (provider) => {
+      calls.push(provider.id);
+      if (provider.id !== 'gemini') throw new RateLimited('usage limit reached', provider.id);
+      return 'answered by gemini';
+    },
+  });
+  const response = await app.request('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'hello' }] }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-webai-provider'), 'gemini');
+  assert.ok(calls.length > 1, 'it should have tried more than one provider');
+  const body = (await response.json()) as { choices: { message: { content: string } }[] };
+  assert.equal(body.choices[0].message.content, 'answered by gemini');
+  clearRoutingState();
+});
+
+test('a named model continues on another provider when it is limited', async () => {
+  clearRoutingState();
+  const calls: string[] = [];
+  const app = createApp({
+    complete: async (provider) => {
+      calls.push(provider.id);
+      if (provider.id === 'claude') throw new RateLimited('usage limit reached', provider.id);
+      return 'other';
+    },
+  });
+  const response = await app.request('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'claude', messages: [{ role: 'user', content: 'hello' }] }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(calls[0], 'claude');
+  assert.ok(calls.length > 1);
+  assert.notEqual(response.headers.get('x-webai-provider'), 'claude');
+  clearRoutingState();
+});
+
+test('streaming fails over before the first delta', async () => {
+  clearRoutingState();
+  const app = createApp({
+    complete: async (provider, _messages, options) => {
+      if (provider.id !== 'gemini') throw new NeedsHuman('challenge', provider.id);
+      options.onDelta?.('hello ');
+      options.onDelta?.('world');
+      return 'hello world';
+    },
+  });
+  const response = await app.request('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'auto', stream: true, messages: [{ role: 'user', content: 'hello' }] }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-webai-provider'), 'gemini');
+  const text = await response.text();
+  assert.match(text, /hello /);
+  assert.match(text, /\[DONE\]/);
+  clearRoutingState();
+});
+
+test('turns image parts into uploads for the provider', async () => {
+  let seen: { name: string; mime: string; size: number }[] | undefined;
+  let prompt = '';
+  const app = createApp({
+    complete: async (_provider, messages, options) => {
+      seen = options.attachments?.map((attachment) => ({
+        name: attachment.name,
+        mime: attachment.mime,
+        size: attachment.data.length,
+      }));
+      prompt = messages[0]?.content ?? '';
+      return 'ok';
+    },
+  });
+  const response = await app.request('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'claude',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'what is this?' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+            { type: 'image_url', image_url: { url: 'https://example.com/shot.png' } },
+          ],
+        },
+      ],
+    }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(seen, [{ name: 'image-1.png', mime: 'image/png', size: 8 }]);
+  assert.match(prompt, /what is this\?/);
+  assert.match(prompt, /\[attached: image-1\.png\]/);
+  assert.match(prompt, /remote URLs are not downloaded/);
+});
+
+test('rejects attachments over the size limit', async () => {
+  const app = createApp({ complete: async () => 'never' });
+  const limit = config.maxUploadBytes;
+  config.maxUploadBytes = 16;
+  const oversized = Buffer.alloc(64, 1).toString('base64');
+  const response = await app.request('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'claude',
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'big' },
+            { type: 'image_url', image_url: { url: `data:image/png;base64,${oversized}` } },
+          ],
+        },
+      ],
+    }),
+  });
+  config.maxUploadBytes = limit;
+  assert.equal(response.status, 400);
+  assert.match(((await response.json()) as { error: { message: string } }).error.message, /Attachments rejected/);
+});
+
+test('serves the built-in chat page to browsers and JSON to clients', async () => {
+  const app = createApp();
+  const page = await app.request('/ui');
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type') ?? '', /text\/html/);
+  assert.match(await page.text(), /webai-gateway/);
+
+  const browser = await app.request('/', { headers: { accept: 'text/html,application/xhtml+xml' } });
+  assert.match(browser.headers.get('content-type') ?? '', /text\/html/);
+
+  const client = await app.request('/');
+  const body = (await client.json()) as { name: string; endpoints: string[] };
+  assert.equal(body.name, 'webai-gateway');
+  assert.ok(body.endpoints.includes('/ui'));
+});
+
+test('/metrics counts completions, codes and latency without message content', async () => {
+  resetMetrics();
+  const app = createApp({
+    complete: async (provider) => {
+      if (provider.id === 'copilot') throw new RateLimited('limited', provider.id);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return 'done';
+    },
+  });
+  // First request: copilot fails, m365 answers.
+  await app.request('/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'auto', messages: [{ role: 'user', content: 'hello' }] }),
+  });
+  const response = await app.request('/metrics');
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as {
+    requests: number;
+    ok: number;
+    errors: number;
+    sites: Record<string, { ok: number; codes: Record<string, number>; ms: { p50: number | null } }>;
+  };
+  assert.equal(body.requests, 2);
+  assert.equal(body.ok, 1);
+  assert.equal(body.errors, 1);
+  const latency = body.sites.m365.ms.p50;
+  assert.ok(latency !== null && latency >= 10, 'latency should be recorded');
+  assert.equal(body.sites.copilot.codes.rate_limited, 1);
+  resetMetrics();
+});
+
+test('/metrics is auth-gated like /debug', async () => {
+  const app = createApp({ auth: { mode: 'required', key: 'sekret' } });
+  assert.equal((await app.request('/metrics')).status, 401);
+  assert.equal((await app.request('/metrics', { headers: { authorization: 'Bearer sekret' } })).status, 200);
+});
+
+test('completion logs never contain message or reply text', async () => {
+  const sentinel = `SECRET-${Math.random().toString(36).slice(2)}`;
+  const answer = `ANSWER-${Math.random().toString(36).slice(2)}`;
+  const app = createApp({ complete: async () => answer });
+  const originalLevel = config.logLevel;
+  config.logLevel = 'info';
+  const original = process.stdout.write.bind(process.stdout);
+  const lines: string[] = [];
+  process.stdout.write = ((chunk: unknown) => {
+    lines.push(String(chunk));
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    const response = await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'claude', messages: [{ role: 'user', content: `tell me ${sentinel}` }] }),
+    });
+    assert.equal(response.status, 200);
+  } finally {
+    process.stdout.write = original;
+    config.logLevel = originalLevel;
+  }
+  assert.ok(
+    lines.some((line) => line.includes('completion')),
+    'the completion log line should have been written',
+  );
+  const all = lines.join('\n');
+  assert.ok(!all.includes(sentinel), 'prompt text leaked into the logs');
+  assert.ok(!all.includes(answer), 'reply text leaked into the logs');
+});
+
+test('remote images are fetched through the injected fetcher', async () => {
+  const app = createApp({
+    complete: async (_provider, messages, options) => {
+      assert.equal(options.attachments?.length, 1);
+      assert.match(messages[0].content, /\[attached: image-1\.png\]/);
+      return 'saw it';
+    },
+    remoteFetch: (async () =>
+      new Response(Buffer.from([9, 9, 9]), { status: 200, headers: { 'content-type': 'image/png' } })) as typeof fetch,
+  });
+  const originalAllow = config.allowRemoteImages;
+  config.allowRemoteImages = true;
+  try {
+    const response = await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'what is this?' },
+              { type: 'image_url', image_url: { url: 'https://example.com/pic.png' } },
+            ],
+          },
+        ],
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(
+      ((await response.json()) as { choices: { message: { content: string } }[] }).choices[0].message.content,
+      'saw it',
+    );
+  } finally {
+    config.allowRemoteImages = originalAllow;
+  }
 });

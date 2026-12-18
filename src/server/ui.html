@@ -187,10 +187,11 @@
     <script>
       const state = {
         conversationId: crypto.randomUUID(),
-        pending: null,
         controller: null,
         attachments: [],
         busy: false,
+        /** Bumped by New chat so a stale generation cannot write into it. */
+        generation: 0,
       };
       const el = (id) => document.getElementById(id);
       const thread = el('thread');
@@ -202,7 +203,12 @@
 
       const apiKey = () => localStorage.getItem('webai-key') || '';
       keyInput.value = apiKey();
-      keyInput.addEventListener('change', () => localStorage.setItem('webai-key', keyInput.value.trim()));
+      keyInput.addEventListener('change', () => {
+        localStorage.setItem('webai-key', keyInput.value.trim());
+        // The first load may have been refused with 401; the models list has to
+        // be retried once a working key is in place.
+        loadModels();
+      });
 
       const headers = () => {
         const base = { 'content-type': 'application/json' };
@@ -317,6 +323,8 @@
 
       const history = [];
       function reset() {
+        state.generation += 1;
+        state.controller?.abort();
         history.length = 0;
         state.conversationId = crypto.randomUUID();
         thread.innerHTML = '';
@@ -334,13 +342,15 @@
         state.attachments = [];
         renderAttachments();
         state.busy = true;
-        sendButton.disabled = true;
+        // The button stays enabled: from here it means Stop, and a disabled
+        // button would never deliver the abort click.
         sendButton.textContent = 'Stop';
         sendButton.onclick = () => state.controller?.abort();
         const reply = addMessage('assistant', '…');
         const started = performance.now();
         const controller = new AbortController();
         state.controller = controller;
+        const generation = state.generation;
         let answer = '';
         try {
           const response = await fetch('/v1/chat/completions', {
@@ -385,7 +395,7 @@
           reply.bubble.textContent = answer || '(empty reply)';
           const ms = Math.round(performance.now() - started);
           setChip(reply, ms + ' ms', true);
-          history.push({ role: 'assistant', content: answer });
+          if (generation === state.generation) history.push({ role: 'assistant', content: answer });
         } catch (error) {
           const aborted = error.name === 'AbortError';
           reply.wrap.className = 'msg error';

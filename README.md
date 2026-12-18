@@ -211,7 +211,7 @@ Per-site settings and selector overrides go in `gateway.config.json` (git-ignore
 ```json
 {
   "sites": {
-    "claude": { "headless": false, "minDelayMs": 5000, "settleMs": 2500, "model": "Sonnet 4.5" },
+    "claude": { "headless": false, "minDelayMs": 5000, "settleMs": 2500, "model": "Sonnet 4.5", "uploadTimeoutMs": 60000 },
     "devin": { "enabled": false },
     "gemini": { "selectors": { "input": ["rich-textarea div.ql-editor[contenteditable=\"true\"]"] } }
   },

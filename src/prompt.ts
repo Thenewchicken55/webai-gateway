@@ -1,6 +1,12 @@
 import { config } from './config.js';
+import type { Attachment } from './attachments.js';
 
-export type ChatMessage = { role: string; content: string };
+export type ChatMessage = {
+  role: string;
+  content: string;
+  /** Uploads that arrived with this message; fresh chats replay all of them. */
+  attachments?: Attachment[];
+};
 
 /**
  * Web chat UIs are not built to receive an entire agentic payload (system

@@ -1,3 +1,5 @@
+import { lookup } from 'node:dns/promises';
+
 /**
  * OpenAI content parts → text plus attachments the browser can upload.
  *
@@ -34,6 +36,8 @@ const extensionFor = (mime: string, fallbackName?: string): string => {
   return fromName?.toLowerCase() ?? 'bin';
 };
 
+const MAX_REDIRECTS = 5;
+
 export type RemoteImagePolicy = {
   /** Master switch: off means remote URLs are never fetched. */
   enabled: boolean;
@@ -43,6 +47,8 @@ export type RemoteImagePolicy = {
   timeoutMs: number;
   /** Injectable for tests. */
   fetchImpl?: typeof fetch;
+  /** Injectable DNS resolver for tests. */
+  resolve?: (host: string) => Promise<{ address: string }[]>;
 };
 
 export type ParseLimits = { maxBytes: number; maxFiles: number; remote: RemoteImagePolicy };
@@ -158,6 +164,20 @@ export async function parseContentParts(parts: unknown[], limits: ParseLimits): 
   return { text: texts.join('\n'), attachments };
 }
 
+/**
+ * Which uploads belong on this turn: a fresh chat replays the transcript's
+ * files, a reused conversation page already has them attached, so only the
+ * newest user message's files are new there.
+ */
+export function attachmentsForTurn(
+  messages: { role: string; attachments?: Attachment[] }[],
+  fresh: boolean,
+): Attachment[] {
+  if (fresh) return messages.flatMap((message) => message.attachments ?? []);
+  const lastUser = [...messages].reverse().find((message) => message.role === 'user');
+  return lastUser?.attachments ?? [];
+}
+
 /** Best-effort MIME for a filename when the caller only supplied a name. */
 export function mimeForName(name: string): string {
   const ext = name.match(/\.([a-z0-9]{1,5})$/i)?.[1]?.toLowerCase();
@@ -178,6 +198,55 @@ export function mimeForName(name: string): string {
       return 'text/plain';
     default:
       return 'application/octet-stream';
+  }
+}
+
+/**
+ * Whether an IP address (v4 or v6 literal) points into a network the gateway
+ * must never fetch: loopback, private, link-local/metadata, CGNAT, multicast.
+ */
+export function isBlockedIp(ip: string): boolean {
+  const address = ip.toLowerCase().replace(/^%.*$/, '');
+  if (address === '::1' || address === '::') return true;
+  const v4 = address.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a >= 224
+    );
+  }
+  // IPv6: ::ffff:x.y.z.w carries an IPv4 address inside; fc00::/7 is private,
+  // fe80::/10 link-local.
+  const mapped = address.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (mapped) return isBlockedIp(mapped.slice(1).join('.'));
+  if (address.startsWith('fc') || address.startsWith('fd') || address.startsWith('fe8')) return true;
+  return false;
+}
+
+/**
+ * A hostname is fetchable only when it is a public https host and every
+ * address it resolves to is public. A name that resolves to a private address
+ * would otherwise let a request reach an internal service by DNS instead of by
+ * URL spelling.
+ */
+export async function isFetchableHost(
+  hostname: string,
+  resolve: (host: string) => Promise<{ address: string }[]> = (host) => lookup(host, { all: true }),
+): Promise<boolean> {
+  if (isBlockedHost(hostname)) return false;
+  try {
+    const addresses = await resolve(hostname);
+    if (!addresses.length) return false;
+    return addresses.every((entry) => !isBlockedIp(entry.address));
+  } catch {
+    return false;
   }
 }
 
@@ -212,34 +281,76 @@ async function fetchRemoteImage(
 ): Promise<{ attachment?: Attachment; error?: string }> {
   if (!policy.enabled) return { error: 'remote URLs are not downloaded (set ALLOW_REMOTE_IMAGES=true)' };
 
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return { error: 'invalid URL' };
-  }
-  if (parsed.protocol !== 'https:' || isBlockedHost(parsed.hostname))
-    return { error: `blocked host ${parsed.hostname}` };
-  if (policy.allowHosts.length && !policy.allowHosts.includes(parsed.hostname))
-    return { error: `host ${parsed.hostname} is not in REMOTE_IMAGE_ALLOWLIST` };
-
   const fetchImpl = policy.fetchImpl ?? fetch;
-  let response: Response;
-  try {
-    response = await fetchImpl(url, {
-      signal: AbortSignal.timeout(policy.timeoutMs),
-      redirect: 'follow',
-      headers: { accept: 'image/*' },
-    });
-  } catch (error) {
-    return { error: `fetch failed (${error instanceof Error ? error.name : 'error'})` };
+  /**
+   * Every hop is validated: with `redirect: 'follow'` a public URL could hand
+   * off to an internal address and skip the checks entirely. The hostname is
+   * also resolved and all its addresses checked, so a public-looking name that
+   * DNS-resolves into a private network is refused before the request.
+   */
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    let parsed: URL;
+    try {
+      parsed = new URL(current);
+    } catch {
+      return { error: 'invalid URL' };
+    }
+    if (parsed.protocol !== 'https:') return { error: `blocked URL ${parsed.protocol}//${parsed.hostname}` };
+    if (!(await isFetchableHost(parsed.hostname, policy.resolve))) return { error: `blocked host ${parsed.hostname}` };
+    if (policy.allowHosts.length && !policy.allowHosts.includes(parsed.hostname))
+      return { error: `host ${parsed.hostname} is not in REMOTE_IMAGE_ALLOWLIST` };
+
+    let response: Response;
+    try {
+      response = await fetchImpl(current, {
+        signal: AbortSignal.timeout(policy.timeoutMs),
+        redirect: 'manual',
+        headers: { accept: 'image/*' },
+      });
+    } catch (error) {
+      return { error: `fetch failed (${error instanceof Error ? error.name : 'error'})` };
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) return { error: `redirect without a location (HTTP ${response.status})` };
+      if (hop === MAX_REDIRECTS) return { error: 'too many redirects' };
+      try {
+        current = new URL(location, current).toString();
+      } catch {
+        return { error: 'invalid redirect location' };
+      }
+      await response.body?.cancel().catch(() => undefined);
+      continue;
+    }
+    if (!response.ok) return { error: `fetch returned HTTP ${response.status}` };
+    const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (!type.startsWith('image/')) return { error: `not an image (${type || 'unknown type'})` };
+
+    // Read incrementally and abort as soon as the budget is exceeded: a huge
+    // body must never be buffered in full before the size check.
+    const chunks: Buffer[] = [];
+    let received = 0;
+    try {
+      const reader = response.body?.getReader();
+      if (!reader) return { error: 'empty response' };
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += value.byteLength;
+        if (received > policy.maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return { error: `image exceeds ${policy.maxBytes} bytes` };
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } catch (error) {
+      return { error: `fetch failed (${error instanceof Error ? error.name : 'error'})` };
+    }
+    const buffer = Buffer.concat(chunks);
+    if (!buffer.length) return { error: 'empty response' };
+    const name = `image-${index}.${extensionFor(type === 'image/jpg' ? 'image/jpeg' : type)}`;
+    return { attachment: { name, mime: type, data: buffer } };
   }
-  if (!response.ok) return { error: `fetch returned HTTP ${response.status}` };
-  const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-  if (!type.startsWith('image/')) return { error: `not an image (${type || 'unknown type'})` };
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (!buffer.length) return { error: 'empty response' };
-  if (buffer.length > policy.maxBytes) return { error: `image exceeds ${policy.maxBytes} bytes` };
-  const name = `image-${index}.${extensionFor(type === 'image/jpg' ? 'image/jpeg' : type)}`;
-  return { attachment: { name, mime: type, data: buffer } };
+  return { error: 'too many redirects' };
 }

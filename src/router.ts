@@ -59,10 +59,16 @@ const cooldowns = new Map<string, number>();
 
 export const coolingUntil = (id: string): number | undefined => cooldowns.get(id);
 
-export function noteFailure(id: string, error: unknown, now = Date.now()): number | undefined {
+/**
+ * Puts a site in cooldown. `capMs` (the configured `router.cooldownMs`)
+ * shortens a table entry but never lengthens it, so per-error policies that
+ * are deliberately short (queue_full, timeouts) stay as they are.
+ */
+export function noteFailure(id: string, error: unknown, now = Date.now(), capMs?: number): number | undefined {
   if (!(error instanceof GatewayError)) return undefined;
-  const cooldown = COOLDOWN_MS[error.code];
-  if (!cooldown) return undefined;
+  const tabled = COOLDOWN_MS[error.code];
+  if (!tabled) return undefined;
+  const cooldown = capMs && capMs >= 0 ? Math.min(tabled, capMs) : tabled;
   const until = now + cooldown;
   cooldowns.set(id, until);
   return until;
@@ -165,15 +171,16 @@ export function planAttempts(input: {
       : base;
 
   const skipped: string[] = [];
-  const ready = ordered.filter((provider, index) => {
-    // The requested (first) site is always tried; only fallbacks are skipped.
-    const skip = index > 0 && cooling(provider.id);
-    if (skip) skipped.push(provider.id);
-    return !skip;
+  const ready = ordered.filter((provider) => {
+    // Only a site the client explicitly asked for is exempt from its cooldown;
+    // `auto` skips a cooling first choice just like any other.
+    if (input.requested?.id === provider.id || !cooling(provider.id)) return true;
+    skipped.push(provider.id);
+    return false;
   });
-  // When only the first site is ready every other site is resting; trying the
-  // resting ones beats failing the request outright.
-  const candidates = ready.length > 1 || skipped.length === 0 ? ready : ordered;
+  // Everything resting is still better than refusing to run: try the full
+  // order when no eligible site remains.
+  const candidates = ready.length ? ready : ordered;
   return {
     providers: candidates.slice(0, Math.max(1, input.maxAttempts)),
     auto: input.requested === null,

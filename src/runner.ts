@@ -4,6 +4,7 @@ import { SerialQueue } from './queue.js';
 import type { ProviderConfig } from './providers.js';
 import type { ChatMessage } from './prompt.js';
 import { completeWithProvider, type CompletionOptions } from './browser/web-ai.js';
+import { resetConversation } from './conversations.js';
 import type { Attachment } from './attachments.js';
 
 export type RunOptions = {
@@ -14,6 +15,8 @@ export type RunOptions = {
   profile?: string;
   /** Images/files to upload on the site before the prompt is sent. */
   attachments?: Attachment[];
+  /** Close the site's conversation page inside this queue slot (failover handoff). */
+  resetConversation?: { conversationId: string; profile: string };
 };
 
 export type RunRecord = { at: number; ok: boolean; ms: number; code?: string };
@@ -54,10 +57,19 @@ export class ProviderRunner {
   }
 
   constructor(
-    readonly provider: ProviderConfig,
+    provider: ProviderConfig,
     private readonly complete: CompleteFn = completeWithProvider,
     private readonly overrides: { minDelayMs?: number; maxQueue?: number } = {},
-  ) {}
+  ) {
+    this.provider = provider;
+  }
+
+  /**
+   * The definition this queue serves. `reconcileRunners` re-points it when a
+   * custom provider with the same id is re-registered, so the queue keeps its
+   * history while navigating to the new URL and selectors.
+   */
+  provider: ProviderConfig;
 
   get minDelayMs(): number {
     return this.overrides.minDelayMs ?? providerConfig(this.provider.id).minDelayMs;
@@ -82,6 +94,13 @@ export class ProviderRunner {
       this.busy = true;
       // The generation timeout starts here, not while the request is queued.
       options.onStart?.();
+      if (options.resetConversation) {
+        await resetConversation(
+          this.provider.id,
+          options.resetConversation.conversationId,
+          options.resetConversation.profile,
+        );
+      }
       const startedAt = Date.now();
       try {
         const answer = await this.complete(this.provider, messages, options);

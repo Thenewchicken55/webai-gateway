@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isBlockedHost, parseContentParts } from '../src/attachments.js';
+import { attachmentsForTurn, isBlockedHost, parseContentParts, type Attachment } from '../src/attachments.js';
 
 const remote = (overrides: Partial<Parameters<typeof parseContentParts>[1]['remote']> = {}) => ({
   enabled: true,
   allowHosts: [],
   maxBytes: 1_000_000,
   timeoutMs: 5_000,
+  // Tests never hit DNS: hosts resolve to a public address unless overridden.
+  resolve: async () => [{ address: '93.184.216.34' }],
   ...overrides,
 });
 
@@ -137,4 +139,69 @@ test('honors the host allowlist, size cap and fetch failure', async () => {
     }),
   });
   assert.match(failing.text, /fetch failed/);
+});
+
+test('a public-looking hostname that resolves into a private network is refused', async () => {
+  let calls = 0;
+  const fetchImpl = (async () => {
+    calls += 1;
+    return new Response(Buffer.alloc(4), { status: 200, headers: { 'content-type': 'image/png' } });
+  }) as typeof fetch;
+  const result = await parseContentParts(
+    [{ type: 'image_url', image_url: { url: 'https://evil.example.com/cat.png' } }],
+    {
+      maxBytes: 1_000_000,
+      maxFiles: 5,
+      remote: remote({
+        fetchImpl,
+        resolve: async () => [{ address: '10.0.0.5' }],
+      }),
+    },
+  );
+  assert.equal(result.attachments.length, 0);
+  assert.equal(calls, 0);
+  assert.match(result.text, /blocked host/);
+});
+
+test('a redirect to a private host is refused before the request', async () => {
+  const hops: string[] = [];
+  const fetchImpl = (async (url: string | URL) => {
+    hops.push(String(url));
+    if (String(url).endsWith('/start')) {
+      return new Response(null, { status: 302, headers: { location: 'https://internal.local/secret.png' } });
+    }
+    return new Response(Buffer.alloc(4), { status: 200, headers: { 'content-type': 'image/png' } });
+  }) as typeof fetch;
+  const result = await parseContentParts([{ type: 'image_url', image_url: { url: 'https://a.com/start' } }], {
+    maxBytes: 1_000_000,
+    maxFiles: 5,
+    remote: remote({ fetchImpl }),
+  });
+  assert.equal(result.attachments.length, 0);
+  assert.deepEqual(hops, ['https://a.com/start']);
+  assert.match(result.text, /blocked host/);
+});
+
+const file = (name: string): Attachment => ({ name, mime: 'application/octet-stream', data: Buffer.alloc(1) });
+
+test('fresh chats replay every attachment, reused pages only the newest turn', () => {
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'one', attachments: [file('a.png')] },
+    { role: 'assistant', content: 'ok' },
+    { role: 'user', content: 'two', attachments: [file('b.pdf')] },
+    { role: 'user', content: 'three' },
+  ];
+  assert.deepEqual(
+    attachmentsForTurn(messages, true).map((attachment) => attachment.name),
+    ['a.png', 'b.pdf'],
+  );
+  // The last user message carries no attachments: a text-only follow-up
+  // re-uploads nothing.
+  assert.deepEqual(attachmentsForTurn(messages, false), []);
+  const withFiles = [...messages.slice(0, 4), { role: 'user', content: 'three', attachments: [file('c.txt')] }];
+  assert.deepEqual(
+    attachmentsForTurn(withFiles, false).map((attachment) => attachment.name),
+    ['c.txt'],
+  );
 });

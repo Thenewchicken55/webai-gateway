@@ -127,7 +127,11 @@ const normalizeMessages = async (
     if (parsed.error) throw new BadRequest(`Attachments rejected: ${parsed.error}`);
     attachments.push(...parsed.attachments);
     remainingBytes -= parsed.attachments.reduce((sum, attachment) => sum + attachment.data.length, 0);
-    normalized.push({ role, content: parsed.text || '[empty message]' });
+    normalized.push({
+      role,
+      content: parsed.text || '[empty message]',
+      ...(parsed.attachments.length ? { attachments: parsed.attachments } : {}),
+    });
   }
   return { messages: normalized, attachments };
 };
@@ -260,8 +264,22 @@ export function createApp(options: AppOptions = {}) {
   const newRunner = (provider: ProviderConfig) =>
     options.complete ? new ProviderRunner(provider, options.complete) : new ProviderRunner(provider);
   const app = new Hono<AppEnv>();
+  /** Re-reads gateway.config.json and retires/re-points runners it changed. */
+  const reconcileRunners = () => {
+    for (const [id, runner] of [...runners]) {
+      const current = providers[id];
+      if (!current || !providerConfig(id).enabled) {
+        runners.delete(id);
+        continue;
+      }
+      // A re-registered custom provider is a new definition; point the existing
+      // queue at it instead of answering from the old URL.
+      if (current !== runner.provider) runner.provider = current;
+    }
+  };
   app.use('*', async (c, next) => {
     refreshConfig();
+    reconcileRunners();
     sweepConversations();
     const requestId = (c.req.header('x-request-id') ?? '').trim().slice(0, 64) || newRequestId();
     c.set('requestId', requestId);
@@ -440,10 +458,13 @@ export function createApp(options: AppOptions = {}) {
       ...(conversationKey ? { stickyId: stickySite(conversationKey, config.conversationTtlMs) } : {}),
     });
     let provider = plan.providers[0];
-    /** Reset a site's chat page so the next turn there starts from the full history. */
-    const handOff = async (id: string) => {
-      if (conversationId) await resetConversation(id, conversationId, profile ?? 'default');
-    };
+    /**
+     * A handoff reset must run inside the destination runner's queue slot:
+     * resetting from here could close a page another conversation turn is
+     * actively generating on. The runner performs it before its completion.
+     */
+    const handOffOption = (attempt: number) =>
+      attempt > 0 && conversationId ? { resetConversation: { conversationId, profile: profile ?? 'default' } } : {};
     const runnerAttempts = plan.providers.map((candidate) => ({ candidate, runner: runnerFor(candidate) }));
     /**
      * A failed request reports the first site's failure (what the caller asked
@@ -451,6 +472,8 @@ export function createApp(options: AppOptions = {}) {
      * the last site blamed an unrelated login wall for an upload problem.
      */
     let firstError: unknown;
+    /** The site whose failure is being reported; the answering site on success. */
+    let lastSite = provider.id;
     const finalFailure = (error: unknown) => {
       firstError ??= error;
       const reported = firstError instanceof GatewayError ? firstError : error;
@@ -494,7 +517,7 @@ export function createApp(options: AppOptions = {}) {
     };
     const logCompletion = (outcome: 'ok' | 'error', extra: Record<string, unknown> = {}) => {
       recordCompletion({
-        site: provider.id,
+        site: outcome === 'error' ? lastSite : provider.id,
         ok: outcome === 'ok',
         code: extra.code as string | undefined,
         ms: startedAt ? Date.now() - startedAt : null,
@@ -503,7 +526,7 @@ export function createApp(options: AppOptions = {}) {
       logEvent({
         event: 'completion',
         id: requestId,
-        site: provider.id,
+        site: outcome === 'error' ? lastSite : provider.id,
         model,
         auto: auto || undefined,
         stream,
@@ -530,13 +553,14 @@ export function createApp(options: AppOptions = {}) {
           continue;
         }
         try {
-          if (attempt > 0) await handOff(step.candidate.id);
+          lastSite = step.candidate.id;
           answer = await step.runner.run(messages, {
             signal: controller.signal,
             onStart: startTimer,
             ...(conversationId ? { conversationId } : {}),
             ...(profile ? { profile } : {}),
             ...(attachments.length ? { attachments } : {}),
+            ...handOffOption(attempt),
           });
           provider = step.candidate;
           noteSuccess(provider.id);
@@ -551,7 +575,7 @@ export function createApp(options: AppOptions = {}) {
             ok: false,
             code: error instanceof GatewayError ? error.code : undefined,
           });
-          noteFailure(step.candidate.id, error);
+          noteFailure(step.candidate.id, error, Date.now(), routerSettings.cooldownMs);
           logFailover(step.candidate.id, next.candidate.id, error, attempt + 1);
         }
       }
@@ -610,7 +634,7 @@ export function createApp(options: AppOptions = {}) {
         lastError = new SiteDisabled(`${step.candidate.label} is disabled in ${config.configFile}`, step.candidate.id);
         continue;
       }
-      if (attempt > 0) await handOff(step.candidate.id);
+      lastSite = step.candidate.id;
       const attemptChannel = new DeltaChannel();
       let attemptJob: Promise<string>;
       try {
@@ -620,6 +644,7 @@ export function createApp(options: AppOptions = {}) {
           ...(conversationId ? { conversationId } : {}),
           ...(profile ? { profile } : {}),
           ...(attachments.length ? { attachments } : {}),
+          ...handOffOption(attempt),
           onDelta: (delta) => {
             firstTokenAt ??= Date.now();
             attemptChannel.push(delta);
@@ -635,7 +660,7 @@ export function createApp(options: AppOptions = {}) {
           ok: false,
           code: error instanceof GatewayError ? error.code : undefined,
         });
-        noteFailure(step.candidate.id, error);
+        noteFailure(step.candidate.id, error, Date.now(), routerSettings.cooldownMs);
         logFailover(step.candidate.id, next.candidate.id, error, attempt + 1);
         continue;
       }

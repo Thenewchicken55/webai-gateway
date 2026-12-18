@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRouterSettings, DEFAULT_ROUTER } from '../src/config.js';
-import { RateLimited, NeedsLogin, BadRequest } from '../src/errors.js';
+import { QueueFull, RateLimited, NeedsLogin, BadRequest } from '../src/errors.js';
 import { providers } from '../src/providers.js';
 import {
   canFailover,
@@ -45,7 +45,7 @@ test('auto puts the conversation sticky site first', () => {
   assert.equal(plan.providers.length, 3);
 });
 
-test('auto skips sites in cooldown but never skips everything', () => {
+test('auto skips cooling sites, including the first, until none are left', () => {
   const now = Date.now();
   const plan = planAttempts({
     requested: null,
@@ -61,6 +61,22 @@ test('auto skips sites in cooldown but never skips everything', () => {
   );
   assert.deepEqual(plan.skipped, ['gemini']);
 
+  // With auto, a cooling first choice is skipped too: one attempt budget
+  // should reach a healthy site instead of failing on the resting one.
+  const firstCooling = planAttempts({
+    requested: null,
+    enabled,
+    fallback: true,
+    maxAttempts: 1,
+    now,
+    cooldownOf: (id) => (id === 'claude' ? now + 60_000 : undefined),
+  });
+  assert.deepEqual(
+    firstCooling.providers.map((provider) => provider.id),
+    ['gemini'],
+  );
+  assert.deepEqual(firstCooling.skipped, ['claude']);
+
   const allCooling = planAttempts({
     requested: null,
     enabled,
@@ -70,6 +86,20 @@ test('auto skips sites in cooldown but never skips everything', () => {
     cooldownOf: () => now + 60_000,
   });
   assert.equal(allCooling.providers.length, 3);
+});
+
+test('an explicitly requested provider is always tried first, even when cooling', () => {
+  const now = Date.now();
+  const plan = planAttempts({
+    requested: claude,
+    enabled,
+    fallback: true,
+    maxAttempts: 3,
+    now,
+    cooldownOf: (id) => (id === 'claude' ? now + 60_000 : undefined),
+  });
+  assert.equal(plan.providers[0].id, 'claude');
+  assert.ok(!plan.skipped.includes('claude'));
 });
 
 test("a named model is never reordered by another conversation's sticky site", () => {
@@ -108,6 +138,11 @@ test('a limit cools the site down until it succeeds again', () => {
   const now = Date.now();
   const until = noteFailure('gemini', new RateLimited('limited', 'gemini'), now);
   assert.ok(until && until > now);
+  // A configured cap shortens the table entry but never lengthens it.
+  const capped = noteFailure('qwen', new RateLimited('limited', 'qwen'), now, 60_000);
+  assert.ok(capped && capped - now <= 60_000);
+  const cappedShort = noteFailure('zai', new QueueFull('full', 'zai'), now, 60_000);
+  assert.ok(cappedShort && cappedShort - now <= 5_000);
   assert.equal(stickySite('nope', 60_000), undefined);
   noteSuccess('gemini');
   assert.equal(noteFailure('gemini', new BadRequest('bad')), undefined);

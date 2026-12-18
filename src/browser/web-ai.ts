@@ -14,7 +14,7 @@ import {
 } from '../errors.js';
 import { logEvent } from '../log.js';
 import { flattenMessages, type ChatMessage } from '../prompt.js';
-import type { Attachment } from '../attachments.js';
+import { attachmentsForTurn, type Attachment } from '../attachments.js';
 import type { ProviderConfig, ProviderSelectorGroup, ProviderSelectors } from '../providers.js';
 import { captureArtifacts } from './debug.js';
 import { getPage, noteRequest, releaseBrowser, sanitizeProfile, shouldRecycle } from './browser.js';
@@ -632,6 +632,9 @@ export async function completeWithProvider(
     if (options.signal?.aborted) throw abortError();
     if (options.conversationId) {
       const { page, fresh } = await conversationPage(provider.id, options.conversationId, options.profile);
+      // A reused page already has the earlier files attached; re-uploading the
+      // transcript's attachments would duplicate or overflow the site's input.
+      options.attachments = attachmentsForTurn(messages, fresh);
       const prompt = fresh ? flattenMessages(messages) : lastUserContent(messages);
       return await runTurn(page, provider, runtimeFor(provider), prompt, options, fresh);
     }

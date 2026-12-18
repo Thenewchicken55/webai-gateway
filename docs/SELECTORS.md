@@ -21,6 +21,11 @@ to a working override.
 | `model` | Optional model options; `sites.<id>.model` picks one by visible text. |
 | `fileInput` | An `<input type="file">` (hidden is fine) used for image/file uploads. Defaults to any `input[type="file"]`. |
 
+Timing settings per site: `uploadTimeoutMs` (default 60000) bounds the wait
+after `setInputFiles` until the page stops reporting upload progress and the
+send button is enabled; a site that never settles fails with
+`adapter_error` instead of sending into a half-received file.
+
 Each group is an array of alternatives: the first match that exists is used, so
 several historical selectors can stay listed.
 

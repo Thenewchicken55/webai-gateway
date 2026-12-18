@@ -4,7 +4,7 @@ import { createApp } from '../src/server/routes.js';
 import { config } from '../src/config.js';
 import { NeedsHuman, RateLimited } from '../src/errors.js';
 import { clearRoutingState } from '../src/router.js';
-import { providers } from '../src/providers.js';
+import { buildCustomProvider, providers, registerCustomProviders } from '../src/providers.js';
 import { resetMetrics } from '../src/metrics.js';
 
 test('generates and echoes request ids', async () => {
@@ -426,5 +426,45 @@ test('remote images are fetched through the injected fetcher', async () => {
     );
   } finally {
     config.allowRemoteImages = originalAllow;
+  }
+});
+
+test('a re-registered custom provider re-points its runner', { timeout: 20_000 }, async () => {
+  const make = (url: string) =>
+    buildCustomProvider('reload-test', {
+      url,
+      selectors: { input: ['textarea'], assistant: ['main'] },
+    }).provider!;
+  try {
+    registerCustomProviders([make('https://one.example.test/')]);
+    const urls: string[] = [];
+    const app = createApp({
+      complete: async (provider) => {
+        urls.push(provider.url);
+        return 'ok';
+      },
+    });
+    for (const url of ['https://one.example.test/', 'https://two.example.test/']) {
+      registerCustomProviders([make(url)]);
+      const response = await app.request('/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'reload-test', messages: [{ role: 'user', content: 'hi' }] }),
+      });
+      assert.equal(response.status, 200, url);
+    }
+    assert.deepEqual(urls, ['https://one.example.test/', 'https://two.example.test/']);
+    // A retired custom provider disappears from /debug/sites instead of
+    // throwing when its settings are read.
+    registerCustomProviders([]);
+    await app.request('/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'reload-test', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    const sites = (await (await app.request('/debug/sites')).json()) as Record<string, unknown>;
+    assert.equal(sites['reload-test'], undefined);
+  } finally {
+    registerCustomProviders([]);
   }
 });

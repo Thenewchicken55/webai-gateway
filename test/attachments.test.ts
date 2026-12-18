@@ -1,6 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { attachmentsForTurn, isBlockedHost, parseContentParts, type Attachment } from '../src/attachments.js';
+import { execSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+declare const Bun: {
+  serve(options: { port: number; tls: { key: string; cert: string }; fetch: () => Response }): {
+    port: number;
+    stop(force?: boolean): void;
+  };
+};
+
+import {
+  attachmentsForTurn,
+  isBlockedHost,
+  parseContentParts,
+  pinnedRequest,
+  type Attachment,
+} from '../src/attachments.js';
 
 const remote = (overrides: Partial<Parameters<typeof parseContentParts>[1]['remote']> = {}) => ({
   enabled: true,
@@ -222,4 +239,36 @@ test('fresh chats replay every attachment, reused pages only the newest turn', (
     attachmentsForTurn(withFiles, false).map((attachment) => attachment.name),
     ['c.txt'],
   );
+});
+
+test('pinnedRequest connects to the validated address without consulting DNS', { timeout: 20_000 }, async () => {
+  // The hostname is deliberately unresolvable (.test): if the lookup override
+  // is ignored, DNS fails and the request never returns a body.
+  const dir = mkdtempSync(path.join(tmpdir(), 'webai-pin-'));
+  const key = path.join(dir, 'key.pem');
+  const cert = path.join(dir, 'cert.pem');
+  try {
+    execSync(`openssl req -x509 -newkey rsa:2048 -nodes -keyout ${key} -out ${cert} -subj "/CN=pin-host.test" -days 2`);
+  } catch {
+    rmSync(dir, { recursive: true, force: true });
+    return; // no openssl available; the CI images have it
+  }
+  const server = Bun.serve({
+    port: 0,
+    tls: { key: readFileSync(key, 'utf8'), cert: readFileSync(cert, 'utf8') },
+    fetch: () => new Response('PONG'),
+  });
+  try {
+    const response = await pinnedRequest(
+      new URL(`https://pin-host.test:${server.port}/`),
+      '127.0.0.1',
+      AbortSignal.timeout(10_000),
+      true,
+    );
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), 'PONG');
+  } finally {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

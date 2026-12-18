@@ -372,16 +372,20 @@ async function fetchRemoteImage(
  * A GET pinned to the address the guard validated: the hostname is kept for
  * SNI and the Host header, but the `lookup` override hands the validated IP to
  * the socket and no further DNS resolution happens. Response bodies are read
- * incrementally by the caller.
+ * incrementally by the caller. Exported for tests only.
  */
-function pinnedRequest(url: URL, ip: string, signal: AbortSignal, allowSelfSigned: boolean): Promise<Response> {
+export function pinnedRequest(url: URL, ip: string, signal: AbortSignal, allowSelfSigned: boolean): Promise<Response> {
   return new Promise<Response>((resolve, reject) => {
+    // Node 20+ (and Bun aligned with it) may call a custom lookup with
+    // `all: true` and expects an array of addresses back; honor both shapes.
     const lookup: LookupFunction = ((
       _host: string,
-      _options: unknown,
-      callback: (err: Error | null, address: string, family: number) => void,
+      options: { all?: boolean } | undefined,
+      callback: (err: Error | null, address?: string | { address: string; family: number }[], family?: number) => void,
     ) => {
-      callback(null, ip, ip.includes(':') ? 6 : 4);
+      const family = ip.includes(':') ? 6 : 4;
+      if (options?.all) callback(null, [{ address: ip, family }]);
+      else callback(null, ip, family);
     }) as LookupFunction;
     const request = httpsRequest(
       url,
@@ -393,13 +397,32 @@ function pinnedRequest(url: URL, ip: string, signal: AbortSignal, allowSelfSigne
         ...(allowSelfSigned ? { rejectUnauthorized: false } : {}),
       },
       (response) => {
-        const headers = new Headers();
-        for (const [name, value] of Object.entries(response.headers)) {
-          if (typeof value === 'string') headers.set(name, value);
-          else if (Array.isArray(value) && value.length) headers.set(name, value[0]);
+        try {
+          const status = response.statusCode ?? 0;
+          if (status < 200 || status > 599) {
+            response.destroy();
+            reject(new Error(`invalid HTTP status ${status}`));
+            return;
+          }
+          const headers = new Headers();
+          for (const [name, value] of Object.entries(response.headers)) {
+            if (typeof value === 'string') headers.set(name, value);
+            else if (Array.isArray(value) && value.length) headers.set(name, value[0]);
+          }
+          // These statuses forbid a body; building one throws a TypeError.
+          if (status === 204 || status === 205 || status === 304) {
+            response.resume();
+            resolve(new Response(null, { status, headers }));
+            return;
+          }
+          const stream = Readable.toWeb(response) as unknown as ReadableStream<Uint8Array>;
+          resolve(new Response(stream, { status, headers }));
+        } catch (error) {
+          response.destroy();
+          // A throw inside this callback would escape the promise entirely;
+          // turn any construction failure into a contained rejection.
+          reject(error instanceof Error ? error : new Error(String(error)));
         }
-        const stream = Readable.toWeb(response) as unknown as ReadableStream<Uint8Array>;
-        resolve(new Response(stream, { status: response.statusCode ?? 0, headers }));
       },
     );
     request.on('error', reject);

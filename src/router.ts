@@ -68,7 +68,7 @@ export function noteFailure(id: string, error: unknown, now = Date.now(), capMs?
   if (!(error instanceof GatewayError)) return undefined;
   const tabled = COOLDOWN_MS[error.code];
   if (!tabled) return undefined;
-  const cooldown = capMs && capMs >= 0 ? Math.min(tabled, capMs) : tabled;
+  const cooldown = capMs !== undefined && capMs >= 0 ? Math.min(tabled, capMs) : tabled;
   const until = now + cooldown;
   cooldowns.set(id, until);
   return until;

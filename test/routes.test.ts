@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp } from '../src/server/routes.js';
+import { createApp, reconcileRunners } from '../src/server/routes.js';
 import { config } from '../src/config.js';
 import { NeedsHuman, RateLimited } from '../src/errors.js';
 import { clearRoutingState } from '../src/router.js';
@@ -467,4 +467,28 @@ test('a re-registered custom provider re-points its runner', { timeout: 20_000 }
   } finally {
     registerCustomProviders([]);
   }
+});
+
+test('reconcile keeps a runner with work in flight and retires idle ones', () => {
+  const runners = new Map();
+  const provider = providers.copilot;
+  const removed = buildCustomProvider('gone', {
+    url: 'https://gone.example.test/',
+    selectors: { input: ['textarea'], assistant: ['main'] },
+  }).provider!;
+  const busy = { provider: removed, busy: true, depth: 0 };
+  const idle = { provider: removed, busy: false, depth: 0 };
+  runners.set('gone-busy', busy);
+  runners.set('gone-idle', idle);
+  runners.set('copilot', { provider, busy: false, depth: 0 });
+
+  reconcileRunners(runners, providers, (id) => provider.id === id || id === 'copilot');
+  assert.ok(runners.has('gone-busy'), 'a draining runner must survive');
+  assert.ok(!runners.has('gone-idle'), 'an idle runner for a removed provider is retired');
+  assert.ok(runners.has('copilot'));
+
+  // Once the draining runner finishes, the next reconcile retires it.
+  busy.busy = false;
+  reconcileRunners(runners, providers, (id) => id === 'copilot');
+  assert.ok(!runners.has('gone-busy'));
 });

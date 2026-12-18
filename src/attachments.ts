@@ -1,4 +1,7 @@
+import { request as httpsRequest } from 'node:https';
 import { lookup } from 'node:dns/promises';
+import { Readable } from 'node:stream';
+import type { LookupFunction } from 'node:net';
 
 /**
  * OpenAI content parts → text plus attachments the browser can upload.
@@ -49,6 +52,8 @@ export type RemoteImagePolicy = {
   fetchImpl?: typeof fetch;
   /** Injectable DNS resolver for tests. */
   resolve?: (host: string) => Promise<{ address: string }[]>;
+  /** Test-only escape hatch; production keeps TLS verification strict. */
+  allowSelfSigned?: boolean;
 };
 
 export type ParseLimits = { maxBytes: number; maxFiles: number; remote: RemoteImagePolicy };
@@ -231,23 +236,25 @@ export function isBlockedIp(ip: string): boolean {
 }
 
 /**
- * A hostname is fetchable only when it is a public https host and every
- * address it resolves to is public. A name that resolves to a private address
- * would otherwise let a request reach an internal service by DNS instead of by
- * URL spelling.
+ * Resolves a hostname and returns a public address to connect to, refusing
+ * anything that spells or resolves into a non-public network. The returned
+ * address is what the connection uses, so DNS cannot be re-resolved to a
+ * private endpoint between the check and the request (DNS rebinding).
  */
-export async function isFetchableHost(
+export async function resolvePublicIp(
   hostname: string,
   resolve: (host: string) => Promise<{ address: string }[]> = (host) => lookup(host, { all: true }),
-): Promise<boolean> {
-  if (isBlockedHost(hostname)) return false;
+): Promise<{ ip?: string; error?: string }> {
+  if (isBlockedHost(hostname)) return { error: `blocked host ${hostname}` };
+  let addresses: { address: string }[];
   try {
-    const addresses = await resolve(hostname);
-    if (!addresses.length) return false;
-    return addresses.every((entry) => !isBlockedIp(entry.address));
+    addresses = await resolve(hostname);
   } catch {
-    return false;
+    return { error: `dns lookup failed for ${hostname}` };
   }
+  if (!addresses.length) return { error: `no addresses for ${hostname}` };
+  if (addresses.some((entry) => isBlockedIp(entry.address))) return { error: `blocked host ${hostname}` };
+  return { ip: addresses[0].address };
 }
 
 /** Hosts that must never be fetched, however they are spelled. */
@@ -281,13 +288,23 @@ async function fetchRemoteImage(
 ): Promise<{ attachment?: Attachment; error?: string }> {
   if (!policy.enabled) return { error: 'remote URLs are not downloaded (set ALLOW_REMOTE_IMAGES=true)' };
 
-  const fetchImpl = policy.fetchImpl ?? fetch;
   /**
    * Every hop is validated: with `redirect: 'follow'` a public URL could hand
-   * off to an internal address and skip the checks entirely. The hostname is
-   * also resolved and all its addresses checked, so a public-looking name that
-   * DNS-resolves into a private network is refused before the request.
+   * off to an internal address and skip the checks entirely. When no test
+   * fetcher is injected, the request connects to the address the guard
+   * validated — the runtime never performs a second DNS lookup — so a
+   * rebinding hostname cannot pass the check and then resolve privately.
    */
+  const perform = async (current: URL, signal: AbortSignal): Promise<Response> => {
+    const resolved = await resolvePublicIp(current.hostname, policy.resolve);
+    if (resolved.error || !resolved.ip) throw new Error(resolved.error ?? 'unresolvable host');
+    // A test-injected fetcher cannot pin the connection; the real path
+    // connects to the validated address so DNS is never consulted again.
+    if (policy.fetchImpl)
+      return policy.fetchImpl(current, { signal, redirect: 'manual', headers: { accept: 'image/*' } });
+    return pinnedRequest(current, resolved.ip, signal, policy.allowSelfSigned === true);
+  };
+
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     let parsed: URL;
@@ -297,18 +314,14 @@ async function fetchRemoteImage(
       return { error: 'invalid URL' };
     }
     if (parsed.protocol !== 'https:') return { error: `blocked URL ${parsed.protocol}//${parsed.hostname}` };
-    if (!(await isFetchableHost(parsed.hostname, policy.resolve))) return { error: `blocked host ${parsed.hostname}` };
     if (policy.allowHosts.length && !policy.allowHosts.includes(parsed.hostname))
       return { error: `host ${parsed.hostname} is not in REMOTE_IMAGE_ALLOWLIST` };
 
     let response: Response;
     try {
-      response = await fetchImpl(current, {
-        signal: AbortSignal.timeout(policy.timeoutMs),
-        redirect: 'manual',
-        headers: { accept: 'image/*' },
-      });
+      response = await perform(parsed, AbortSignal.timeout(policy.timeoutMs));
     } catch (error) {
+      if (error instanceof Error && /blocked host/.test(error.message)) return { error: error.message };
       return { error: `fetch failed (${error instanceof Error ? error.name : 'error'})` };
     }
     if (response.status >= 300 && response.status < 400) {
@@ -353,4 +366,47 @@ async function fetchRemoteImage(
     return { attachment: { name, mime: type, data: buffer } };
   }
   return { error: 'too many redirects' };
+}
+
+/**
+ * A GET pinned to the address the guard validated: the hostname is kept for
+ * SNI and the Host header, but the `lookup` override hands the validated IP to
+ * the socket and no further DNS resolution happens. Response bodies are read
+ * incrementally by the caller.
+ */
+function pinnedRequest(url: URL, ip: string, signal: AbortSignal, allowSelfSigned: boolean): Promise<Response> {
+  return new Promise<Response>((resolve, reject) => {
+    const lookup: LookupFunction = ((
+      _host: string,
+      _options: unknown,
+      callback: (err: Error | null, address: string, family: number) => void,
+    ) => {
+      callback(null, ip, ip.includes(':') ? 6 : 4);
+    }) as LookupFunction;
+    const request = httpsRequest(
+      url,
+      {
+        method: 'GET',
+        servername: url.hostname,
+        lookup,
+        headers: { accept: 'image/*' },
+        ...(allowSelfSigned ? { rejectUnauthorized: false } : {}),
+      },
+      (response) => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(response.headers)) {
+          if (typeof value === 'string') headers.set(name, value);
+          else if (Array.isArray(value) && value.length) headers.set(name, value[0]);
+        }
+        const stream = Readable.toWeb(response) as unknown as ReadableStream<Uint8Array>;
+        resolve(new Response(stream, { status: response.statusCode ?? 0, headers }));
+      },
+    );
+    request.on('error', reject);
+    // The caller passes an AbortSignal.timeout; destroy the socket when it fires.
+    const abort = () => request.destroy(new Error('timeout'));
+    signal.addEventListener('abort', abort, { once: true });
+    request.on('close', () => signal.removeEventListener('abort', abort));
+    request.end();
+  });
 }

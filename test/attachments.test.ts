@@ -141,6 +141,24 @@ test('honors the host allowlist, size cap and fetch failure', async () => {
   assert.match(failing.text, /fetch failed/);
 });
 
+test('the pinned path validates DNS before any connection is attempted', async () => {
+  // No fetchImpl injected: the pinned node path is used, and the guard must
+  // refuse a rebinding hostname before a socket is opened.
+  const result = await parseContentParts(
+    [{ type: 'image_url', image_url: { url: 'https://rebind.example.com/cat.png' } }],
+    {
+      maxBytes: 1_000_000,
+      maxFiles: 5,
+      remote: remote({
+        fetchImpl: undefined,
+        resolve: async () => [{ address: '127.0.0.1' }],
+      }),
+    },
+  );
+  assert.equal(result.attachments.length, 0);
+  assert.match(result.text, /blocked host/);
+});
+
 test('a public-looking hostname that resolves into a private network is refused', async () => {
   let calls = 0;
   const fetchImpl = (async () => {

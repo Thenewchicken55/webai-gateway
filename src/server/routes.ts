@@ -258,28 +258,42 @@ export type AppOptions = {
   remoteFetch?: typeof fetch;
 };
 
+type RunnerMap = Map<ProviderId, { provider: ProviderConfig; busy: boolean; depth: number }>;
+
+/**
+ * Aligns cached runners with the current registry: re-registered custom
+ * providers re-point their existing queue, and idle runners for removed or
+ * disabled providers are retired. A runner with work in flight is kept until
+ * it drains — deleting it would orphan its queue while a second queue for the
+ * same site could accept new requests and both would drive one browser.
+ */
+export function reconcileRunners(
+  runners: RunnerMap,
+  registry: Record<string, ProviderConfig>,
+  isEnabled: (id: string) => boolean,
+): void {
+  for (const [id, runner] of [...runners]) {
+    const current = registry[id];
+    if (!current || !isEnabled(id)) {
+      if (runner.busy || runner.depth > 0) continue;
+      runners.delete(id);
+      continue;
+    }
+    // A re-registered custom provider is a new definition; point the existing
+    // queue at it instead of answering from the old URL.
+    if (current !== runner.provider) runner.provider = current;
+  }
+}
+
 export function createApp(options: AppOptions = {}) {
   const { remoteFetch } = options;
   const auth = options.auth ?? config.auth;
   const newRunner = (provider: ProviderConfig) =>
     options.complete ? new ProviderRunner(provider, options.complete) : new ProviderRunner(provider);
   const app = new Hono<AppEnv>();
-  /** Re-reads gateway.config.json and retires/re-points runners it changed. */
-  const reconcileRunners = () => {
-    for (const [id, runner] of [...runners]) {
-      const current = providers[id];
-      if (!current || !providerConfig(id).enabled) {
-        runners.delete(id);
-        continue;
-      }
-      // A re-registered custom provider is a new definition; point the existing
-      // queue at it instead of answering from the old URL.
-      if (current !== runner.provider) runner.provider = current;
-    }
-  };
   app.use('*', async (c, next) => {
     refreshConfig();
-    reconcileRunners();
+    reconcileRunners(runners, providers, (id) => providerConfig(id).enabled);
     sweepConversations();
     const requestId = (c.req.header('x-request-id') ?? '').trim().slice(0, 64) || newRequestId();
     c.set('requestId', requestId);
@@ -688,7 +702,7 @@ export function createApp(options: AppOptions = {}) {
         ok: false,
         code: lastError instanceof GatewayError ? lastError.code : 'server_error',
       });
-      noteFailure(step.candidate.id, lastError);
+      noteFailure(step.candidate.id, lastError, Date.now(), routerSettings.cooldownMs);
       logFailover(step.candidate.id, next.candidate.id, lastError, attempt + 1);
     }
     if (!channel || !job || !first) {
@@ -827,20 +841,24 @@ export function createApp(options: AppOptions = {}) {
 
   app.get('/debug/sites', (c) =>
     c.json(
+      // Runners for providers that have since been removed or disabled keep
+      // draining, but they are no longer a configured site's surface.
       Object.fromEntries(
-        [...runners].map(([id, runner]) => [
-          id,
-          {
-            queue_depth: runner.depth,
-            busy: runner.busy,
-            browser_open: isBrowserOpen(id),
-            last_error: runner.lastError ?? null,
-            last_ok: runner.lastOk ?? null,
-            cooldown_until: coolingUntil(id) ?? null,
-            min_delay_ms: runner.minDelayMs,
-            recent: runner.recent,
-          },
-        ]),
+        [...runners]
+          .filter(([id]) => providers[id] !== undefined)
+          .map(([id, runner]) => [
+            id,
+            {
+              queue_depth: runner.depth,
+              busy: runner.busy,
+              browser_open: isBrowserOpen(id),
+              last_error: runner.lastError ?? null,
+              last_ok: runner.lastOk ?? null,
+              cooldown_until: coolingUntil(id) ?? null,
+              min_delay_ms: runner.minDelayMs,
+              recent: runner.recent,
+            },
+          ]),
       ),
     ),
   );

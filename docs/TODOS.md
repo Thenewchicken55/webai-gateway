@@ -4,6 +4,19 @@ Prioritized backlog for the next agent. Each item names the likely files. Keep
 this list honest: move finished items into the commit message and delete them
 here; add new gaps from `KNOWN_ISSUES.md` when they get a decision.
 
+## P1 — known attachment gaps
+
+Uploads are implemented (`fileInput` group, `src/attachments.ts`, buffers passed
+straight to `setInputFiles`, so nothing touches disk). Remaining work:
+
+- [ ] Verify `fileInput` per provider with `bun run doctor <id>`; a site that
+      renders its input dynamically may need a scoped selector.
+- [ ] Uploads on a conversation turn re-attach the newest files only; a model
+      that needs an early file on every turn should use a fresh chat.
+- [x] Allow-list remote image URLs (fetched server-side): `ALLOW_REMOTE_IMAGES`
+      + `REMOTE_IMAGE_ALLOWLIST`, public hosts only, image types only, size cap
+      and timeout (`src/attachments.ts`, `src/config.ts`).
+
 ## P0 — validate against reality
 
 - [ ] Run `bun run smoke <provider>` on one signed-in provider and record the
@@ -31,11 +44,10 @@ here; add new gaps from `KNOWN_ISSUES.md` when they get a decision.
       (`src/server/routes.ts`, `test/routes.test.ts`).
 - [ ] Conversation TTL/LRU stress test with fake pages or a mocked browser
       module (`src/conversations.ts`).
-- [ ] Add a `/metrics` view (requests, errors by code, latency, queue depth) or
-      document that `/debug/sites` + logs are the metrics surface
-      (`src/server/routes.ts`, `src/runner.ts`).
-- [ ] Log redaction test: assert no message content appears in `logEvent`
-      calls for a chat request (`src/server/routes.ts`, `src/log.ts`).
+- [x] `/metrics` view: requests/ok/errors, per-site error codes, latency p50/p95,
+      uptime; auth-gated like `/debug` (`src/metrics.ts`, `src/server/routes.ts`).
+- [x] Log redaction test: a completion's logs contain neither the prompt nor
+      the reply text (`test/routes.test.ts`).
 
 ## P2 — polish
 
@@ -50,7 +62,7 @@ here; add new gaps from `KNOWN_ISSUES.md` when they get a decision.
       `docs/SELECTORS.md`.
 - [ ] Consider a request timeout separate from `maxResponseMs` for the
       `sendPrompt` fill path (currently the global timeout).
-- [ ] Decide whether `/health` should report queue depth and open browsers.
+- [x] `/health` reports enabled-provider count and busy runners.
 - [ ] Clean up or remove `deprecated/webai-gateway/` once nobody needs the
       reference snapshot.
 

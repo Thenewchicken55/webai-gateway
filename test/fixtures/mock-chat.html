@@ -11,6 +11,7 @@
   <div id="models" hidden><button class="option">Fast</button><button class="option">Deep Pro</button><button class="option">Deep</button></div>
   <div id="selected-model"></div>
   <textarea id="composer"></textarea>
+  <input id="file-input" type="file" multiple hidden>
   <button id="send">Send</button>
   <button id="stop" hidden>Stop</button>
 </div>
@@ -68,6 +69,12 @@
       });
     });
   }
+
+  // Records what the adapter uploaded so tests can assert on it.
+  document.getElementById('file-input').addEventListener('change', (event) => {
+    var names = Array.prototype.map.call(event.target.files, (file) => file.name);
+    add('upload', names.join(','));
+  });
 
   send.addEventListener('click', () => {
     var prompt = composer.value;

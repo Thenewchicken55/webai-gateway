@@ -11,10 +11,32 @@
     "devin": {
       "enabled": false
     },
+    "zai": {
+      "enabled": false
+    },
     "gemini": {
       "selectors": {
-        "input": ["rich-textarea div.ql-editor[contenteditable=\"true\"]"]
+        "input": [
+          "rich-textarea div.ql-editor[contenteditable=\"true\"]"
+        ]
       }
     }
+  },
+  "router": {
+    "order": [
+      "claude",
+      "chatgpt",
+      "gemini",
+      "qwen",
+      "kimi",
+      "zai",
+      "brave",
+      "duckduckgo",
+      "lumo"
+    ],
+    "maxAttempts": 5,
+    "cooldownMs": 900000,
+    "fallback": true,
+    "sticky": true
   }
 }

@@ -15,7 +15,7 @@ client
   ▼
 Hono (src/server/routes.ts)
   │  refreshConfig(), sweepConversations(), request id, auth, body limit
-  │  zod validation → provider resolution → runner selection
+  │  zod validation → provider resolution → attempt plan (auto / failover)
   │  tools? → reject or prepend emulation instruction
   ▼
 ProviderRunner (src/runner.ts)
@@ -32,6 +32,13 @@ adapter: openChat → ensureReady → selectModel → sendPrompt → streamReply
 Route: JSON response, or SSE chunks via DeltaChannel
 ```
 
+A request may be tried on several providers. `src/router.ts` plans the attempt
+order (the requested site, or every enabled site for `auto`, minus the ones in
+cooldown) and the route retries a typed, retryable failure on the next site.
+Streaming switches sites only before the first delta, so a client never sees
+two answers spliced together; the conversation is handed over by opening a
+fresh chat, which receives the whole flattened history.
+
 Each request is one of two shapes:
 
 - **Fresh chat (default):** `flattenMessages()` compresses system + history into
@@ -47,7 +54,8 @@ Each request is one of two shapes:
 |---|---|---|
 | `src/index.ts` | CLI entry, startup checks, signals, doctor/check/models/keygen | `serve` is the default command |
 | `src/config.ts` | env parsing, per-site settings, selector overrides, API key file | `gateway.config.json` is re-read on mtime change |
-| `src/providers.ts` | 10 provider definitions and selector groups | `webai/` model prefix accepted |
+| `src/providers.ts` | built-in provider definitions, selector groups, custom providers from config | `webai/` model prefix accepted |
+| `src/router.ts` | `auto` attempt order, cooldowns, conversation stickiness, failover codes | pure helpers, no browser |
 | `src/errors.ts` | `GatewayError` subclasses → HTTP status/code/type/site | clients switch on `code` |
 | `src/browser/browser.ts` | contexts keyed `provider::profile`, profile dirs, page reservation, recycling, plain-Chrome login | one browser per account |
 | `src/browser/web-ai.ts` | the adapter and diagnostics | all page interaction lives here |
@@ -56,7 +64,9 @@ Each request is one of two shapes:
 | `src/runner.ts` | serial queue, minimum delay, queue cap, last-20 history | one generation per provider |
 | `src/conversations.ts` | conversation page sessions, TTL + LRU, sanitizing | pages are pinned against shared-page cleanup |
 | `src/tools.ts` | tool normalization, emulation prompt, reply parsing | prompt-based, not a real tool API |
+| `src/attachments.ts` | OpenAI content parts → text + upload buffers | data URLs only; no remote fetch |
 | `src/log.ts` | one JSON line per event on stdout | never contains prompt/reply text |
+| `src/metrics.ts` | in-memory counters behind `/metrics` | per-site codes, latency p50/p95, no content |
 | `src/server/routes.ts` | auth, validation, chat handler, SSE, `/debug/*` | the only HTTP surface |
 
 ## HTTP surface
